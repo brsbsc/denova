@@ -22,7 +22,6 @@ import (
 	"denova/internal/agents/runtime/external"
 	agentschema "github.com/alfredxw/denova/agent/schema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"gopkg.in/yaml.v3"
 )
 
 type testHost struct {
@@ -190,7 +189,12 @@ func TestRuntimeSessionRebindsEndpointAndRebuildsWhenUnavailable(t *testing.T) {
 	_ = res2.Session.Close()
 
 	// 2. Port occupied after restart: falls back via ErrSessionUnavailable and rebuilds from canonical history.
-	persistedMCP, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations", "conversation-1.mcp.json"))
+	entries, err := os.ReadDir(cacheRoot)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one runtime session dir, got %#v %v", entries, err)
+	}
+	sessionDir := filepath.Join(cacheRoot, entries[0].Name())
+	persistedMCP, err := os.ReadFile(filepath.Join(sessionDir, isolatedHomeSubdir, ".gemini", "antigravity-cli", "conversations", "conversation-1.mcp.json"))
 	if err != nil {
 		t.Fatalf("read provider-persisted MCP metadata: %v", err)
 	}
@@ -230,12 +234,38 @@ func TestRuntimeSessionRebindsEndpointAndRebuildsWhenUnavailable(t *testing.T) {
 	_ = res3.Session.Close()
 	_ = occupier.Close()
 
-	// 3. Legacy pre-fix session directory containing only external/runtime's binding.json rebuilds cleanly on upgrade.
-	entries, err := os.ReadDir(cacheRoot)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("expected one runtime session dir, got %#v %v", entries, err)
+	// 3. Pre-upgrade v0 bridge binding (lacking version=2) forces rebuild into default-agent session.
+	legacyBridge, err := json.Marshal(map[string]any{
+		"session_id": "conversation-1",
+		"address":    "127.0.0.1:45678",
+		"token":      "legacy-token",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	sessionDir := filepath.Join(cacheRoot, entries[0].Name())
+	if err := os.WriteFile(filepath.Join(sessionDir, bridgeBindingName), legacyBridge, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepareHistories = nil
+	hostLegacy := &testHost{}
+	resLegacy, err := newRuntime().Run(t.Context(), external.SessionRequest{
+		Key:      "project-1/session-1",
+		Boundary: "b4",
+		Input:    baseInput("Turn 3b", external.Message{Role: "user", Text: "Legacy v0 history"}),
+		Prepare: func(_ context.Context, in external.Input, _ external.Adapter) (external.Input, error) {
+			prepareHistories = append(prepareHistories, len(in.History))
+			return in, nil
+		},
+	}, hostLegacy)
+	if err != nil || !resLegacy.Settled || !slices.Equal(prepareHistories, []int{0, 1}) || len(hostLegacy.calls) != 1 {
+		t.Fatalf("legacy v0 bridge rebuild failed: res=%#v histories=%v calls=%#v err=%v", resLegacy, prepareHistories, hostLegacy.calls, err)
+	}
+	if err := resLegacy.Session.Accept(t.Context(), "b5"); err != nil {
+		t.Fatal(err)
+	}
+	_ = resLegacy.Session.Close()
+
+	// 4. Legacy pre-fix session directory containing only external/runtime's binding.json rebuilds cleanly on upgrade.
 	dirFiles, err := os.ReadDir(sessionDir)
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +281,7 @@ func TestRuntimeSessionRebindsEndpointAndRebuildsWhenUnavailable(t *testing.T) {
 	host4 := &testHost{}
 	res4, err := newRuntime().Run(t.Context(), external.SessionRequest{
 		Key:      "project-1/session-1",
-		Boundary: "b4",
+		Boundary: "b5",
 		Input:    baseInput("Turn 4", external.Message{Role: "user", Text: "Legacy history"}),
 		Prepare: func(_ context.Context, in external.Input, _ external.Adapter) (external.Input, error) {
 			prepareHistories = append(prepareHistories, len(in.History))
@@ -333,26 +363,18 @@ func TestRunRejectsIncompleteAndFailedTurns(t *testing.T) {
 	}
 }
 
-// A disposable attempt must not leave its conversation store behind: the CLI
-// prunes neither summaries nor unbound attempts, so every maintenance call would
-// otherwise add another store.
+// A disposable attempt runs inside an ephemeral isolated HOME and must never
+// write conversation stores into the host user's ~/.gemini/antigravity-cli.
 func TestRunRemovesDisposableConversation(t *testing.T) {
 	client := fixtureClient(t, "tool")
-	store := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
-	if err := os.MkdirAll(store, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	leftover := filepath.Join(store, "conversation-1.db")
-	if err := os.WriteFile(leftover, []byte("store"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	hostStore := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
 	input := fixtureInput(t)
 	input.Directory = ""
 	if _, err := client.Run(t.Context(), input, &testHost{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("disposable conversation survived: %v", err)
+	if _, err := os.Stat(hostStore); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disposable run wrote into host conversation store: %v", err)
 	}
 }
 
@@ -583,53 +605,54 @@ func TestAntigravityFixtureProcess(t *testing.T) {
 	if !scanner.Scan() || !json.Valid(scanner.Bytes()) || !strings.Contains(string(scanner.Bytes()), `"event":"user"`) {
 		panic("expected one native NDJSON user event")
 	}
+	if slices.Contains(args, "--agent") {
+		panic("adapter must never pass --agent so runs use the default agent")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	if info, err := os.Stat(filepath.Join(cwd, ".git")); err != nil || !info.IsDir() {
+		panic("attempt workdir lacks .git upward-discovery boundary")
+	}
 	if mode == "media" {
 		stdin := string(scanner.Bytes())
 		if !strings.Contains(stdin, "@hist1.png") || !strings.Contains(stdin, "Media for the record above") {
 			panic("historical image references missing from the CLI payload")
 		}
-		cwd, err := os.Getwd()
-		if err != nil {
-			panic(err)
-		}
 		if _, err := os.Stat(filepath.Join(cwd, "hist1.png")); err != nil {
 			panic("staged historical image missing: " + err.Error())
 		}
-	}
-	agentIndex := slices.Index(args, "--agent")
-	if agentIndex < 0 || agentIndex+1 >= len(args) || !strings.HasPrefix(args[agentIndex+1], "denova-") {
-		panic("missing transient agent identity")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		panic(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "agents", args[agentIndex+1], "agent.md"))
-	if err != nil {
-		panic(err)
+	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "agents")); !errors.Is(err, os.ErrNotExist) {
+		panic("isolated home unexpectedly contains custom agents directory")
 	}
-	frontmatter := strings.SplitN(string(data), "---", 3)
-	var agent struct {
-		Tools                  []string         `yaml:"tools"`
-		Exclude                bool             `yaml:"excludeDefaultComponents"`
-		Inherit                bool             `yaml:"inheritCustomizations"`
-		Subagent               bool             `yaml:"subagent"`
-		CommandExecutionPolicy string           `yaml:"commandExecutionPolicy"`
-		MCPServers             []map[string]any `yaml:"mcpServers"`
+	agentsMD, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agentsMD), "Use the accepted product tools.") {
+		panic(fmt.Sprintf("isolated AGENTS.md missing expected instructions: %v", err))
 	}
-	// inheritCustomizations must stay off (ambient isolation), but
-	// excludeDefaultComponents must stay off too: it removes the default file
-	// reader that the "@name" image channel depends on.
-	if len(frontmatter) != 3 || yaml.Unmarshal([]byte(frontmatter[1]), &agent) != nil || agent.Exclude || agent.Inherit || agent.Subagent || agent.CommandExecutionPolicy != "off" {
-		panic("agent did not isolate product capabilities")
+	mcpConfigPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+	type mcpConfigDoc struct {
+		MCPServers map[string]struct {
+			ServerURL string            `json:"serverUrl"`
+			Headers   map[string]string `json:"headers"`
+			Tools     map[string]struct {
+				Eager bool `json:"eager"`
+			} `json:"tools"`
+		} `json:"mcpServers"`
 	}
+	var parsedMCP mcpConfigDoc
 	if mode == "summary" {
-		if len(agent.Tools) != 0 || len(agent.MCPServers) != 0 || slices.Contains(args, "--conversation") || len(parsedSettings.Permissions.Allow) != 0 || !slices.Contains(parsedSettings.Permissions.Deny, "mcp(*)") {
+		if _, err := os.Stat(mcpConfigPath); !errors.Is(err, os.ErrNotExist) || slices.Contains(args, "--conversation") || len(parsedSettings.Permissions.Allow) != 0 || !slices.Contains(parsedSettings.Permissions.Deny, "mcp(*)") {
 			panic("summary reused provider conversation or tools")
 		}
 		fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":[],"permission_mode":"request-review"}}`)
 	} else if mode == "summary-media" {
-		if len(agent.Tools) != 0 || len(agent.MCPServers) != 0 || slices.Contains(args, "--conversation") || len(parsedSettings.Permissions.Allow) != 0 || !slices.Contains(parsedSettings.Permissions.Deny, "mcp(*)") {
+		if _, err := os.Stat(mcpConfigPath); !errors.Is(err, os.ErrNotExist) || slices.Contains(args, "--conversation") || len(parsedSettings.Permissions.Allow) != 0 || !slices.Contains(parsedSettings.Permissions.Deny, "mcp(*)") {
 			panic("summary reused provider conversation or tools")
 		}
 		// The checkpoint instruction inspects supplied images, so a summarize
@@ -639,26 +662,44 @@ func TestAntigravityFixtureProcess(t *testing.T) {
 			panic("summary lost its historical image references")
 		}
 		fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":[],"permission_mode":"request-review"}}`)
-	} else if len(agent.Tools) != 0 || len(agent.MCPServers) != 1 || !slices.Equal(parsedSettings.Permissions.Allow, []string{"mcp(denova/*)"}) {
-		panic("unexpected product tool configuration")
-	} else if mode == "resume-mismatch" {
-		if !slices.Contains(args, "--conversation") {
-			panic("resume mismatch fixture needs a resumed attempt")
-		}
-		fmt.Println(`{"event":"init","conversation_id":"conversation-other","init":{"tools":["call_mcp_tool"],"permission_mode":"request-review"}}`)
-	} else if mode == "unisolated" {
-		fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["call_mcp_tool"],"permission_mode":"always-proceed"}}`)
-	} else if mode == "unsafe" {
-		fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["call_mcp_tool","run_command"],"permission_mode":"request-review"}}`)
-	} else if mode == "approval" {
-		fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["ask_custom_permission","call_mcp_tool"],"permission_mode":"request-review"}}`)
-	} else if mode == "browser" {
-		fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["browser_click_element","browser_navigate","call_mcp_tool"],"permission_mode":"request-review"}}`)
 	} else {
-		fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["call_mcp_tool"],"permission_mode":"request-review"}}`)
+		rawMCP, err := os.ReadFile(mcpConfigPath)
+		if err != nil {
+			panic("missing isolated mcp_config.json: " + err.Error())
+		}
+		if err := json.Unmarshal(rawMCP, &parsedMCP); err != nil {
+			panic(err)
+		}
+		denovaSrv, ok := parsedMCP.MCPServers["denova"]
+		if len(parsedMCP.MCPServers) != 1 || !ok || denovaSrv.ServerURL == "" || !denovaSrv.Tools["record"].Eager || !slices.Equal(parsedSettings.Permissions.Allow, []string{"mcp(denova/*)"}) {
+			panic("unexpected product tool configuration")
+		}
+		if mode == "resume-mismatch" {
+			if !slices.Contains(args, "--conversation") {
+				panic("resume mismatch fixture needs a resumed attempt")
+			}
+			fmt.Println(`{"event":"init","conversation_id":"conversation-other","init":{"tools":["call_mcp_tool"],"permission_mode":"request-review"}}`)
+		} else if mode == "unisolated" {
+			fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["call_mcp_tool"],"permission_mode":"always-proceed"}}`)
+		} else if mode == "unsafe" {
+			fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["call_mcp_tool","run_command"],"permission_mode":"request-review"}}`)
+		} else if mode == "approval" {
+			fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["ask_custom_permission","call_mcp_tool"],"permission_mode":"request-review"}}`)
+		} else if mode == "browser" {
+			fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["browser_click_element","browser_navigate","call_mcp_tool"],"permission_mode":"request-review"}}`)
+		} else {
+			fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["call_mcp_tool"],"permission_mode":"request-review"}}`)
+		}
 	}
 	if mode == "tool" || mode == "unsafe" || mode == "concurrent" || mode == "approval" || mode == "browser" {
-		server := agent.MCPServers[0]
+		denovaSrv := parsedMCP.MCPServers["denova"]
+		persistedServer := struct {
+			ServerURL string            `json:"serverUrl"`
+			Headers   map[string]string `json:"headers"`
+		}{
+			ServerURL: denovaSrv.ServerURL,
+			Headers:   denovaSrv.Headers,
+		}
 		storeDir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
 		if err := os.MkdirAll(storeDir, 0o700); err != nil {
 			panic(err)
@@ -668,12 +709,13 @@ func TestAntigravityFixtureProcess(t *testing.T) {
 			if err != nil {
 				panic("resumed conversation lacks persisted MCP server metadata: " + err.Error())
 			}
-			server = nil
-			if err := json.Unmarshal(persisted, &server); err != nil {
+			persistedServer.ServerURL = ""
+			persistedServer.Headers = nil
+			if err := json.Unmarshal(persisted, &persistedServer); err != nil {
 				panic(err)
 			}
 		} else {
-			persisted, err := json.Marshal(server)
+			persisted, err := json.Marshal(persistedServer)
 			if err != nil {
 				panic(err)
 			}
@@ -684,8 +726,7 @@ func TestAntigravityFixtureProcess(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		client := mcp.NewClient(&mcp.Implementation{Name: "agy-fixture", Version: "1"}, nil)
-		headers := server["headers"].(map[string]any)
-		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server["serverUrl"].(string), HTTPClient: &http.Client{Transport: bearerTransport{headers["Authorization"].(string)}}}, nil)
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: persistedServer.ServerURL, HTTPClient: &http.Client{Transport: bearerTransport{persistedServer.Headers["Authorization"]}}}, nil)
 		if err != nil {
 			panic(err)
 		}

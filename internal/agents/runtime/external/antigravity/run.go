@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"denova/internal/agents/runtime/external"
 
 	agentschema "github.com/alfredxw/denova/agent/schema"
-	"gopkg.in/yaml.v3"
 )
 
 // exitGrace bounds how long a finished turn waits for the CLI to exit by itself
@@ -93,16 +91,16 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 			}()
 		}
 	}
-	// Verified on CLI 1.4.7-1.5.18: "--conversation" resumption ignores the new
-	// transient "--agent" directory and reconnects to the loopback MCP serverUrl
-	// and Bearer header frozen into the conversation's trajectory metadata when it
-	// was created. Bound sessions persist that endpoint in input.Directory so
-	// later turns (and host restarts) rebind it; if missing or occupied, failing
-	// before admission with ErrSessionUnavailable lets external.Runtime rebuild a
-	// fresh conversation from canonical product history.
+	// Verified on CLI 1.4.7-1.5.18: "--conversation" resumption ignores changed
+	// MCP server configuration and reconnects to the loopback MCP serverUrl and
+	// Bearer header frozen into the conversation's trajectory metadata when it
+	// was created. Bound sessions persist that endpoint and isolated home under
+	// input.Directory so later turns (and host restarts) rebind them; if missing
+	// or occupied, failing before admission with ErrSessionUnavailable lets
+	// external.Runtime rebuild a fresh conversation from canonical product history.
 	dir := input.Directory
-	// A disposable attempt (summary or unbound conversation) leaves no reusable
-	// provider session behind, so its CLI conversation store is removed on exit.
+	// A disposable attempt (summary or unbound conversation) isolates its CLI
+	// conversation store inside a temporary directory that is removed on exit.
 	disposable := dir == ""
 	if dir == "" {
 		temporary, err := os.MkdirTemp("", "denova-antigravity-")
@@ -112,14 +110,11 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 		dir = temporary
 		defer os.RemoveAll(dir)
 	}
-	references, err := stageAttachments(input, dir)
+	workDir, err := prepareAttemptWorkdir(dir)
 	if err != nil {
 		return result, err
 	}
-	body, err := encodeInput(input, references)
-	if err != nil {
-		return result, err
-	}
+	isolatedHome := filepath.Join(dir, isolatedHomeSubdir)
 	var bridgeAddr, bridgeToken string
 	if input.SessionID != "" {
 		if disposable {
@@ -129,7 +124,19 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 		if loadErr != nil || binding.SessionID != input.SessionID {
 			return result, fmt.Errorf("%w: Antigravity session %s lacks matching MCP bridge metadata", external.ErrSessionUnavailable, input.SessionID)
 		}
+		info, statErr := os.Stat(isolatedHome)
+		if statErr != nil || !info.IsDir() {
+			return result, fmt.Errorf("%w: Antigravity session %s lacks isolated home directory", external.ErrSessionUnavailable, input.SessionID)
+		}
 		bridgeAddr, bridgeToken = binding.Address, binding.Token
+	}
+	references, err := stageAttachments(input, workDir)
+	if err != nil {
+		return result, err
+	}
+	body, err := encodeInput(input, references)
+	if err != nil {
+		return result, err
 	}
 	bridge, err := startBridgeAt(runCtx, bridgeAddr, bridgeToken, input.Tools, host, cancel)
 	if err != nil {
@@ -138,30 +145,35 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 		}
 		return result, err
 	}
-	var cleanupAgent func() error
 	defer func() {
 		cancel()
 		runErr = errors.Join(runErr, bridge.close())
-		if cleanupAgent != nil {
-			runErr = errors.Join(runErr, cleanupAgent())
-		}
 	}()
-	agentName, cleanupAgent, err := writeAgent(input, bridge)
+	hostHome, err := hostHomeDir(c.env)
 	if err != nil {
 		return result, err
 	}
+	finalizeHome, err := prepareIsolatedHome(hostHome, isolatedHome, input, bridge)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if finalizeHome != nil {
+			runErr = errors.Join(runErr, finalizeHome())
+		}
+	}()
 	settingsJSON, err := sessionSettingsJSON(len(input.Tools) > 0)
 	if err != nil {
 		return result, err
 	}
-	// The agent frontmatter "tools" list only mounts extra components and does
-	// not filter built-in tools, while headless request-review denies all
-	// unapproved tools — including call_mcp_tool unless explicitly allowed.
+	// Run without --agent so Antigravity uses the default agent at standard 1x
+	// quota rate while the per-attempt HOME + .git workDir boundary isolates
+	// ambient skills, rules, plugins, custom agents, MCP servers, and hooks.
 	// Passing session-scoped --settings forces Default mode + request-review
-	// (overriding user auto/always-proceed settings), allows only mcp(denova/*)
-	// when host tools exist, and explicitly denies native write/command/URL
-	// tools. --sandbox remains required as defense-in-depth for any native layer.
-	args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print-timeout", "0", "--disable-slash-commands", "--agent", agentName, "--sandbox", "--settings", settingsJSON}
+	// (overriding defaults), allows only mcp(denova/*) when host tools exist,
+	// and explicitly denies native write/command/URL tools. --sandbox remains
+	// required as defense-in-depth for any native layer.
+	args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print-timeout", "0", "--disable-slash-commands", "--sandbox", "--settings", settingsJSON}
 	if input.SessionID != "" {
 		args = append(args, "--conversation", input.SessionID)
 	}
@@ -176,7 +188,8 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 		slog.WarnContext(ctx, "[external-runtime] ignoring Antigravity effort; strength belongs to the model slug", "effort", settings.Effort)
 	}
 	cmd := c.command(runCtx, args...)
-	cmd.Dir = dir
+	cmd.Dir = workDir
+	cmd.Env = isolatedHomeEnv(cmd.Env, isolatedHome)
 	// Closing stdin after one NDJSON user event ends the process only after the
 	// current result. No prompt content is put in process command arguments.
 	cmd.Stdin = bytes.NewReader(body)
@@ -207,12 +220,9 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 		if !waited {
 			_ = cmd.Wait()
 		}
-		if disposable && input.SessionID == "" {
-			releaseTransientConversation(result.SessionID)
-		}
 	}()
 	slog.InfoContext(ctx, "[external-runtime] Antigravity attempt started", "version", c.version, "model", settings.Model,
-		"operation", operation, "agent", agentName, "resume_session", input.SessionID, "history", len(input.History))
+		"operation", operation, "mode", "default-agent", "resume_session", input.SessionID, "history", len(input.History))
 	output := streamOutput{allowed: map[string]bool{}}
 	if len(input.Tools) > 0 {
 		output.allowed["call_mcp_tool"] = true
@@ -306,9 +316,13 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 	return result, nil
 }
 
-const bridgeBindingName = "antigravity-bridge.json"
+const (
+	bridgeBindingName    = "antigravity-bridge.json"
+	bridgeBindingVersion = 2
+)
 
 type bridgeBinding struct {
+	Version   int    `json:"version"`
 	SessionID string `json:"session_id"`
 	Address   string `json:"address"`
 	Token     string `json:"token"`
@@ -323,47 +337,19 @@ func readBridgeBinding(dir string) (bridgeBinding, error) {
 	if err := json.Unmarshal(data, &binding); err != nil {
 		return bridgeBinding{}, err
 	}
-	if binding.SessionID == "" || binding.Address == "" || binding.Token == "" {
-		return bridgeBinding{}, errors.New("incomplete Antigravity MCP bridge binding")
+	if binding.Version != bridgeBindingVersion || binding.SessionID == "" || binding.Address == "" || binding.Token == "" {
+		return bridgeBinding{}, errors.New("incomplete or outdated Antigravity MCP bridge binding")
 	}
 	return binding, nil
 }
 
 func writeBridgeBinding(dir string, binding bridgeBinding) error {
+	binding.Version = bridgeBindingVersion
 	data, err := json.Marshal(binding)
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(dir, bridgeBindingName)
-	temporary := target + ".tmp"
-	if err := os.WriteFile(temporary, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, target); err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	return nil
-}
-
-// releaseTransientConversation removes the CLI-owned conversation a disposable
-// attempt created. The CLI prunes neither summaries nor unbound attempts, so one
-// SQLite store per maintenance call would accumulate without bound.
-func releaseTransientConversation(sessionID string) {
-	if sessionID == "" {
-		return
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	store := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
-	for _, suffix := range []string{".db", ".db-wal", ".db-shm"} {
-		path := filepath.Join(store, sessionID+suffix)
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("[external-runtime] could not remove a transient Antigravity conversation", "path", path, "error", err)
-		}
-	}
+	return writeFileAtomic(filepath.Join(dir, bridgeBindingName), data, 0o600)
 }
 
 // reap waits for the CLI to exit and terminates it when it does not. Tool effects
@@ -403,6 +389,9 @@ type sessionSettings struct {
 	Permissions             sessionPermissions `json:"permissions"`
 }
 
+// sessionSettingsJSON enforces Default mode + request-review inside the
+// isolated HOME so native write/command/URL tools stay denied while scoped
+// Denova MCP calls pass through without prompting.
 func sessionSettingsJSON(hasTools bool) (string, error) {
 	allow := []string{}
 	deny := []string{"write_file(*)", "command(*)", "execute_url(*)", "read_url(*)"}
@@ -422,74 +411,6 @@ func sessionSettingsJSON(hasTools bool) (string, error) {
 		return "", err
 	}
 	return string(body), nil
-}
-
-// inheritCustomizations is the ambient-isolation switch: set to false it stops
-// the agent from adopting the user's skills, rules, plugins, subagents and MCP
-// servers (verified on CLI 1.4.2). excludeDefaultComponents is deliberately left
-// off: it removes the default file-reading component, which is exactly what the
-// "@name" reference channel depends on. A headless stream-json turn accepts only
-// text content blocks (no image/base64 block), so "@name" against the cwd is the
-// single image channel and must keep the default file reader. Native command
-// tools are contained by --sandbox instead, and product effects still settle only
-// through the host MCP dispatcher. Do not substitute another CLI's
-// restricted/settings flags. Source: antigravity.google/docs/cli/headless and
-// antigravity.google/docs/changelog?tab=cli.
-// Native 1.4.2 discovery was verified against its global agents command. A
-// scratch cwd's workspace definition was not discovered, so create one private
-// transient definition in the CLI-owned directory. Never edit a user definition;
-// remove only this randomly named directory after process/tool settlement.
-func writeAgent(input external.Input, bridge *toolBridge) (string, func() error, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", nil, err
-	}
-	root := filepath.Join(home, ".gemini", "config", "agents")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", nil, err
-	}
-	agentDir := filepath.Join(root, "denova-"+rand.Text())
-	if err := os.Mkdir(agentDir, 0700); err != nil {
-		return "", nil, err
-	}
-	cleanup := func() error { return os.RemoveAll(agentDir) }
-	name := filepath.Base(agentDir)
-	// Verified on CLI 1.4.2: "tools" mounts named components and call_mcp_tool is
-	// not one of them. Declaring it fails executor construction with
-	// `unknown component: tool "call_mcp_tool" not found in registry`, aborting
-	// every turn that carries product tools. MCP dispatch is built in and becomes
-	// reachable from the non-empty mcpServers list.
-	tools := []string{}
-	servers := []map[string]any{}
-	if len(input.Tools) > 0 {
-		servers = append(servers, bridge.config())
-	}
-	frontmatter, err := yaml.Marshal(map[string]any{
-		"name": name, "description": "Execute the accepted product conversation with its scoped tools.",
-		"mainAgent": true, "subagent": false, "inheritCustomizations": false, "commandExecutionPolicy": "off",
-		"tools": tools, "mcpServers": servers,
-	})
-	if err != nil {
-		return "", cleanup, err
-	}
-	var content strings.Builder
-	content.WriteString("---\n")
-	content.Write(frontmatter)
-	content.WriteString("---\n\n# System Prompt\n")
-	content.WriteString(input.Instructions)
-	if len(input.Tools) > 0 {
-		catalog, err := json.Marshal(input.Tools)
-		if err != nil {
-			return "", cleanup, err
-		}
-		// Same rule the Codex adapter gives its engine: the CLI working directory is
-		// disposable scratch space, never the Project, and the native tools cannot be
-		// removed from this agent profile.
-		content.WriteString("\n\nThe process working directory is temporary scratch space, not the project. Use the provided host tools for all project reads and changes, and do not use built-in file, shell or browser tools to bypass them. The following JSON is the complete product tool catalog for this attempt; invoke these tools through call_mcp_tool on server denova. Tool outcomes are committed by the host; never reproduce their side effects independently.\n")
-		content.Write(catalog)
-	}
-	err = os.WriteFile(filepath.Join(agentDir, "agent.md"), []byte(content.String()), 0600)
-	return name, cleanup, err
 }
 
 // stagedMedia carries the "@name" references for the current request plus one

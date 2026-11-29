@@ -47,21 +47,24 @@ reused only when its canonical boundary and instruction/tool prefix still align.
 Cancellation interrupts the provider process, and transport replays reuse the
 settled tool result instead of executing the same delivery again.
 
-Antigravity uses a uniquely named temporary definition in its global custom-agent
-directory with `inheritCustomizations: false` and `commandExecutionPolicy: off`.
-`excludeDefaultComponents` stays unset on purpose: headless stream-json input
-accepts text blocks only, so the "@name" reference channel depends on the default
-file-reading component, and the declaration would disable it. A per-attempt
-authenticated loopback MCP server exposes the scoped host tools. The temporary
-definition is removed after the process and tool callbacks settle. Existing agent
-definitions are preserved. Session-scoped `--settings` force request-review
+Antigravity runs on the default agent (without `--agent`, avoiding custom-agent
+quota multipliers) inside a per-attempt isolated `HOME` (`<dir>/home`) and a
+bounded working directory (`<dir>/work/.git`) that halts upward workspace
+discovery before any parent repository. System instructions are staged into
+`<isolatedHome>/.gemini/config/AGENTS.md` (and `rules/denova-part-*.md` with
+`trigger: always_on` chunked below Antigravity's 24 KB per-file rule limit),
+ignoring host global plugins, skills, rules, custom agents, MCP servers, and
+hooks without modifying user files. A per-attempt authenticated loopback MCP
+server is exposed solely through `<isolatedHome>/.gemini/config/mcp_config.json`
+with eager tool declarations when host tools exist; inert provider routing,
+credit, and sandbox proxy settings are imported on an allowlist, and file-based
+OAuth credentials for headless containers are synced in and atomically written
+back when refreshed. Session-scoped `--settings` force request-review
 permission (allowing only `mcp(denova/*)` when host tools exist, and denying
 `write_file(*)`, `command(*)`, `execute_url(*)`, `read_url(*)`, plus `mcp(*)`
 when no host tools exist), with `--sandbox` as defense-in-depth for the native
-layer. Active global hooks that cannot be isolated
-produce a localized connection error; Denova does not rewrite the user's
-CLI configuration. Headless execution uses `--print-timeout 0` so there is no
-fixed model turn deadline.
+layer and workspace `.agents/hooks.json` checks preserved. Headless execution
+uses `--print-timeout 0` so there is no fixed model turn deadline.
 
 ## Capability boundaries
 
@@ -102,6 +105,7 @@ The released Grok executable (opt-in via `DENOVA_TEST_GROK`) is also exercised
 against a local model fixture for headless streaming turns, including an image
 turn whose picture travels inside the `.json` prompt file, plus private
 configuration and session resume through the `-r` flag. Antigravity's opt-in
-installed check (via `DENOVA_TEST_ANTIGRAVITY_EXE`) validates native custom-agent
-discovery and the model-list command's unauthenticated path; a signed-in
-model/tool round trip requires account access.
+installed check (via `DENOVA_TEST_ANTIGRAVITY_EXE`) validates isolated-HOME MCP
+discovery (`denova` only, zero custom agents), default-agent trajectory execution
+(`agentScript=false`), and the model-list command's unauthenticated path; a
+signed-in model/tool round trip requires account access.

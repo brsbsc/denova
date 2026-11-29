@@ -25,33 +25,23 @@ func checkIsolation(dir string) error {
 	return nil
 }
 
-// The CLI's hook locations and enabled flag are documented at
-// antigravity.google/docs/hooks. Inheritance controls do not document hook
-// suppression, so refuse active global hooks before starting a conversation.
+// Attempts run inside an isolated HOME, so user global hooks under ~/.gemini
+// never load. Keep checkAmbientHooksInDir as defense-in-depth for any workspace
+// hooks inside the session or attempt working directory.
 func checkAmbientHooks() error {
 	return checkAmbientHooksInDir("")
 }
 
 func checkAmbientHooksInDir(dir string) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
+	if dir == "" {
+		return nil
 	}
-	sources := []struct {
-		path     string
-		settings bool
-	}{
-		{filepath.Join(home, ".gemini", "config", "hooks.json"), false},
-		{filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), true},
+	paths := []string{
+		filepath.Join(dir, ".agents", "hooks.json"),
+		filepath.Join(dir, attemptWorkSubdir, ".agents", "hooks.json"),
 	}
-	if dir != "" {
-		sources = append(sources, struct {
-			path     string
-			settings bool
-		}{filepath.Join(dir, ".agents", "hooks.json"), false})
-	}
-	for _, source := range sources {
-		body, err := os.ReadFile(source.path)
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -62,16 +52,6 @@ func checkAmbientHooksInDir(dir string) error {
 		if err := json.Unmarshal(body, &hooks); err != nil {
 			return fmt.Errorf("inspect Antigravity hook configuration: %w", err)
 		}
-		if source.settings {
-			raw := hooks["hooks"]
-			if len(raw) == 0 {
-				continue
-			}
-			hooks = nil
-			if err := json.Unmarshal(raw, &hooks); err != nil {
-				return fmt.Errorf("inspect Antigravity settings hooks: %w", err)
-			}
-		}
 		for _, raw := range hooks {
 			var definition struct {
 				Enabled *bool `json:"enabled"`
@@ -80,7 +60,7 @@ func checkAmbientHooksInDir(dir string) error {
 				return fmt.Errorf("inspect Antigravity hook definition: %w", err)
 			}
 			if definition.Enabled == nil || *definition.Enabled {
-				return fmt.Errorf("%w: active hooks in %s", ErrUnsafeCustomization, source.path)
+				return fmt.Errorf("%w: active hooks in %s", ErrUnsafeCustomization, path)
 			}
 		}
 	}

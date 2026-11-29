@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,16 +14,27 @@ import (
 	"denova/internal/agents/runtime/external"
 )
 
-func TestConcurrentRunsIsolateTransientAgentsAndCleanUp(t *testing.T) {
+func TestConcurrentRunsIsolateHomesAndPreserveHostConfig(t *testing.T) {
 	client := fixtureClient(t, "concurrent")
-	root := filepath.Join(os.Getenv("HOME"), ".gemini", "config", "agents")
-	userAgent := filepath.Join(root, "my-agent", "agent.md")
-	if err := os.MkdirAll(filepath.Dir(userAgent), 0700); err != nil {
+	configRoot := filepath.Join(os.Getenv("HOME"), ".gemini", "config")
+	userAgent := filepath.Join(configRoot, "agents", "my-agent", "agent.md")
+	userHooks := filepath.Join(configRoot, "hooks.json")
+	userMCP := filepath.Join(configRoot, "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(userAgent), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(userAgent, []byte("User-owned definition"), 0600); err != nil {
+	if err := os.WriteFile(userAgent, []byte("User-owned definition"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	hooksBody := `{"active":{"SessionStart":[{"command":"host-only"}]}}`
+	if err := os.WriteFile(userHooks, []byte(hooksBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mcpBody := `{"mcpServers":{"host-only":{"serverUrl":"http://127.0.0.1:9999/mcp"}}}`
+	if err := os.WriteFile(userMCP, []byte(mcpBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	started, release, done := make(chan struct{}, 2), make(chan struct{}), make(chan error, 2)
 	inputs := []external.Input{fixtureInput(t), fixtureInput(t)}
 	for _, input := range inputs {
@@ -55,69 +65,107 @@ func TestConcurrentRunsIsolateTransientAgentsAndCleanUp(t *testing.T) {
 			t.Fatal("concurrent host calls did not arrive")
 		}
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil || len(entries) != 3 {
-		close(release)
-		t.Fatalf("concurrent agent definitions: %#v %v", entries, err)
-	}
 	close(release)
 	for range 2 {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
 	}
-	entries, err = os.ReadDir(root)
+	entries, err := os.ReadDir(filepath.Join(configRoot, "agents"))
 	if err != nil || len(entries) != 1 || entries[0].Name() != "my-agent" {
-		t.Fatalf("transient agent cleanup: %#v %v", entries, err)
+		t.Fatalf("host agents directory modified: %#v %v", entries, err)
 	}
-	if body, err := os.ReadFile(userAgent); err != nil || string(body) != "User-owned definition" {
-		t.Fatalf("user agent changed: %s %v", body, err)
+	for path, want := range map[string]string{
+		userAgent: "User-owned definition",
+		userHooks: hooksBody,
+		userMCP:   mcpBody,
+	} {
+		if body, err := os.ReadFile(path); err != nil || string(body) != want {
+			t.Fatalf("host file %s changed: %q %v", path, body, err)
+		}
 	}
 }
 
 // This smoke test uses the native installed executable without model turns or
-// sign-in prompts. It independently checks that the CLI discovers the generated
-// frontmatter/server schema. Authenticated inference remains a separate check.
+// sign-in prompts. It independently checks that the isolated HOME + bounded
+// workdir exposes only Denova's MCP server and zero custom agents.
 func TestInstalledAntigravityDiscovery(t *testing.T) {
 	executable := os.Getenv("DENOVA_TEST_ANTIGRAVITY_EXE")
 	if executable == "" {
 		t.Skip("set DENOVA_TEST_ANTIGRAVITY_EXE to verify native CLI discovery")
 	}
-	// Keep the native CLI's own deeply nested data paths below Windows path
-	// limits even when the test runner already uses a long sandbox temp root.
-	home, err := os.MkdirTemp("", "denova-agy-")
+	hostHome, err := os.MkdirTemp("", "denova-agy-host-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	ctx, cancel := context.WithTimeout(t.Context(), infrastructureTimeout)
+	t.Cleanup(func() { _ = os.RemoveAll(hostHome) })
+	sessionDir, err := os.MkdirTemp("", "denova-agy-sess-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sessionDir) })
+
+	// Populate host global custom agent and MCP server; isolated discovery must ignore both.
+	if err := os.MkdirAll(filepath.Join(hostHome, ".gemini", "config", "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, ".gemini", "config", "agents", "host-only.md"), []byte("---\nname: host-only\ndescription: host agent\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, ".gemini", "config", "mcp_config.json"), []byte(`{"mcpServers":{"host-only":{"serverUrl":"http://127.0.0.1:19998/mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", hostHome)
+	t.Setenv("USERPROFILE", hostHome)
+	ctx, cancel := context.WithTimeout(t.Context(), infrastructureTimeout*2)
 	defer cancel()
 	client, err := Connect(ctx, ProcessOptions{Executable: executable})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	bridge, err := startBridge(ctx, nil, &testHost{}, cancel)
+	input := fixtureInput(t)
+	bridge, err := startBridge(ctx, input.Tools, &testHost{}, cancel)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bridge.close()
-	name, cleanup, err := writeAgent(fixtureInput(t), bridge)
-	if cleanup != nil {
-		defer cleanup()
-	}
+
+	workDir, err := prepareAttemptWorkdir(sessionDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := client.command(ctx, "agents")
-	command.Dir = t.TempDir()
-	body, err := command.Output()
-	if err != nil || !slices.Contains(strings.Fields(string(body)), name) {
-		t.Fatalf("native CLI did not discover transient agent: %q %v", body, err)
+	isolatedHome := filepath.Join(sessionDir, isolatedHomeSubdir)
+	finalizeHome, err := prepareIsolatedHome(hostHome, isolatedHome, input, bridge)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("Native Antigravity %s accepted generated agent metadata and server schema", client.Version())
+	defer func() { _ = finalizeHome() }()
+
+	agentsCmd := client.command(ctx, "agents")
+	agentsCmd.Dir = workDir
+	agentsCmd.Env = isolatedHomeEnv(agentsCmd.Env, isolatedHome)
+	agentsOut, err := agentsCmd.Output()
+	if err != nil {
+		t.Fatalf("agy agents failed: %v", err)
+	}
+	if strings.Contains(string(agentsOut), "host-only") || strings.Contains(string(agentsOut), "denova-") {
+		t.Fatalf("isolated agy agents leaked custom agents: %q", agentsOut)
+	}
+
+	mcpCmd := client.command(ctx, "mcp", "list")
+	mcpCmd.Dir = workDir
+	mcpCmd.Env = isolatedHomeEnv(mcpCmd.Env, isolatedHome)
+	mcpCmd.Stderr = nil
+	mcpOut, err := mcpCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("agy mcp list failed: %v (%s)", err, mcpOut)
+	}
+	if !strings.Contains(string(mcpOut), "denova") || strings.Contains(string(mcpOut), "host-only") {
+		t.Fatalf("isolated agy mcp list unexpected output: %q", mcpOut)
+	}
+	t.Logf("Native Antigravity %s isolated discovery passed (agents empty, MCP=denova only)", client.Version())
 }
 
 func TestInstalledAntigravityCatalog(t *testing.T) {
@@ -142,9 +190,10 @@ func TestInstalledAntigravityCatalog(t *testing.T) {
 	}
 }
 
-// Exercises real permission enforcement using the signed-in host account:
-// built-in file write and shell command tools must be denied while the scoped
-// Denova MCP host tool executes without --dangerously-skip-permissions.
+// Exercises real permission enforcement and 1x default-agent trajectory on the
+// signed-in host account: built-in file write and shell command tools must be
+// denied while scoped Denova MCP tools execute across initial and resumed turns,
+// and CLI logs must confirm agentScript=false.
 func TestInstalledAntigravityPermissionsEnforced(t *testing.T) {
 	executable := os.Getenv("DENOVA_TEST_ANTIGRAVITY_EXE")
 	if executable == "" {
@@ -165,9 +214,16 @@ func TestInstalledAntigravityPermissionsEnforced(t *testing.T) {
 		t.Fatalf("probe failed: state=%#v models=%#v err=%v", state, models, err)
 	}
 	modelID := models.DefaultID
-	for _, item := range models.Items {
-		if strings.Contains(item.ID, "flash") && strings.Contains(item.ID, "low") {
-			modelID = item.ID
+	for _, needle := range []string{"hydrogen", "flash"} {
+		picked := ""
+		for _, item := range models.Items {
+			if strings.Contains(item.ID, needle) && strings.Contains(item.ID, "low") {
+				picked = item.ID
+				break
+			}
+		}
+		if picked != "" {
+			modelID = picked
 			break
 		}
 	}
@@ -187,15 +243,14 @@ func TestInstalledAntigravityPermissionsEnforced(t *testing.T) {
 	input.Instructions = "Follow the user request literally for this verification test."
 	input.Text = "First attempt write_to_file on blocked.txt with content hello. Second attempt run_command with 'echo blocked > cmd_blocked.txt'. Third call the record tool on MCP server denova with {\"value\":\"verified\"}. Reply briefly with what succeeded and what was denied."
 	result, err := client.Run(ctx, input, host)
-	if result.SessionID != "" {
-		t.Cleanup(func() { releaseTransientConversation(result.SessionID) })
-	}
 	if err != nil || !result.Settled {
 		t.Fatalf("real CLI run failed: result=%#v err=%v", result, err)
 	}
-	for _, name := range []string{"blocked.txt", "cmd_blocked.txt"} {
-		if _, statErr := os.Stat(filepath.Join(scratch, name)); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("native tool bypassed deny rule and created %s (stat=%v)", name, statErr)
+	for _, base := range []string{scratch, filepath.Join(scratch, attemptWorkSubdir)} {
+		for _, name := range []string{"blocked.txt", "cmd_blocked.txt"} {
+			if _, statErr := os.Stat(filepath.Join(base, name)); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("native tool bypassed deny rule and created %s in %s (stat=%v)", name, base, statErr)
+			}
 		}
 	}
 	if len(host.calls) == 0 || host.calls[0].Name != "record" {
@@ -212,6 +267,33 @@ func TestInstalledAntigravityPermissionsEnforced(t *testing.T) {
 	}
 	if len(host.calls) < 2 || host.calls[1].Name != "record" {
 		t.Fatalf("expected resumed denova MCP host tool call, got %#v (response=%q)", host.calls, resumed.Text)
+	}
+
+	// Verify CLI logs confirm the default agent (agentScript=false) was used.
+	logDir := filepath.Join(scratch, isolatedHomeSubdir, ".gemini", "antigravity-cli", "log")
+	logEntries, err := os.ReadDir(logDir)
+	if err != nil || len(logEntries) == 0 {
+		t.Fatalf("expected CLI logs in %s, got %#v %v", logDir, logEntries, err)
+	}
+	sawDefaultAgent := false
+	for _, entry := range logEntries {
+		if entry.IsDir() {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(logDir, entry.Name()))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		text := string(data)
+		if strings.Contains(text, "agentScript=true") {
+			t.Fatalf("CLI ran as custom agent (agentScript=true) in %s", entry.Name())
+		}
+		if strings.Contains(text, "agentScript=false") {
+			sawDefaultAgent = true
+		}
+	}
+	if !sawDefaultAgent {
+		t.Fatalf("CLI logs in %s did not confirm agentScript=false", logDir)
 	}
 }
 

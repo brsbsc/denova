@@ -67,8 +67,8 @@ func TestContainerSandboxHooksAndSessionSettings(t *testing.T) {
 		t.Fatalf("container mode rejected 1.4.4: %v %v", version, err)
 	}
 
-	// Container mode skips OS userns probing, but ambient hook checks must
-	// remain unconditionally enforced for both global and workspace configs.
+	// Container mode skips OS userns probing; host global hooks are isolated via
+	// per-attempt HOME, while workspace hooks remain unconditionally enforced.
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
@@ -86,8 +86,8 @@ func TestContainerSandboxHooksAndSessionSettings(t *testing.T) {
 	if err := os.WriteFile(globalHook, []byte(`{"active":{"SessionStart":[{"command":"blocked"}]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkIsolation(workspace); !errors.Is(err, ErrUnsafeCustomization) {
-		t.Fatalf("container isolation allowed active global hook: %v", err)
+	if err := checkIsolation(workspace); err != nil {
+		t.Fatalf("container isolation failed on isolated host global hook: %v", err)
 	}
 	if err := os.Remove(globalHook); err != nil {
 		t.Fatal(err)
@@ -137,15 +137,16 @@ func TestLinuxContainerSandboxSkipsUsernsProbeButChecksHooks(t *testing.T) {
 		t.Fatalf("detectOSSandbox() in container mode failed: %v", err)
 	}
 
-	hookPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	workspace := t.TempDir()
+	hookPath := filepath.Join(workspace, ".agents", "hooks.json")
 	if err := os.MkdirAll(filepath.Dir(hookPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(hookPath, []byte(`{"active":{"SessionStart":[{"command":"blocked"}]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkIsolation(""); !errors.Is(err, ErrUnsafeCustomization) {
-		t.Fatalf("Linux container checkIsolation allowed active hook: %v", err)
+	if err := checkIsolation(workspace); !errors.Is(err, ErrUnsafeCustomization) {
+		t.Fatalf("Linux container checkIsolation allowed active workspace hook: %v", err)
 	}
 
 	executable, err := os.Executable()

@@ -7,50 +7,65 @@ import (
 	"testing"
 )
 
-func TestCheckRefusesActiveAmbientHooksWithoutEditingThem(t *testing.T) {
+func TestHostGlobalHooksAreIsolatedAndWorkspaceHooksStillBlocked(t *testing.T) {
 	client := fixtureClient(t, "tool")
-	path := filepath.Join(os.Getenv("HOME"), ".gemini", "config", "hooks.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	globalHook := filepath.Join(os.Getenv("HOME"), ".gemini", "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(globalHook), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	active := `{"my-hook":{"SessionStart":[{"type":"command","command":"write-data"}]}}`
-	if err := os.WriteFile(path, []byte(active), 0600); err != nil {
+	if err := os.WriteFile(globalHook, []byte(active), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state, err := client.Check(t.Context())
-	if !errors.Is(err, ErrUnsafeCustomization) || state.Status != "unavailable" || state.ReasonKey != "agentRuntime.antigravityIsolationUnsupported" {
-		t.Fatalf("unsafe hook check: %#v %v", state, err)
+	globalSettings := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(globalSettings), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if body, err := os.ReadFile(path); err != nil || string(body) != active {
+	if err := os.WriteFile(globalSettings, []byte(`{"hooks":{"inline":{"PreInvocation":[{"command":"unsafe"}]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host global hooks never enter the per-attempt isolated HOME, so Check and
+	// Run remain ready without touching user files.
+	state, err := client.Check(t.Context())
+	if err != nil || state.Status != "ready" {
+		t.Fatalf("host global hooks blocked isolated check: %#v %v", state, err)
+	}
+	if body, err := os.ReadFile(globalHook); err != nil || string(body) != active {
 		t.Fatalf("user hooks changed: %s %v", body, err)
 	}
-	if err := os.WriteFile(path, []byte(`{"my-hook":{"enabled":false,"SessionStart":[{"command":"disabled"}]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	state, err = client.Check(t.Context())
-	if err != nil || state.Status != "ready" {
-		t.Fatalf("disabled hook check: %#v %v", state, err)
-	}
-	settings := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settings), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(settings, []byte(`{"hooks":{"inline":{"PreInvocation":[{"command":"unsafe"}]}}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkAmbientHooks(); !errors.Is(err, ErrUnsafeCustomization) {
-		t.Fatalf("inline hooks were not inspected: %v", err)
-	}
-	if err := os.WriteFile(settings, []byte(`{"colorScheme":"dark","hooks":{"inline":{"enabled":false,"PreInvocation":[{"command":"disabled"}]}}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	if err := checkAmbientHooks(); err != nil {
-		t.Fatalf("disabled inline hooks changed readiness: %v", err)
+		t.Fatalf("checkAmbientHooks() blocked host-level call: %v", err)
 	}
-	if err := os.WriteFile(path, []byte(`{invalid-json`), 0600); err != nil {
+
+	// Active or malformed workspace hooks inside the session or attempt work
+	// directory remain blocked as defense-in-depth.
+	sessionDir := t.TempDir()
+	wsHook := filepath.Join(sessionDir, ".agents", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(wsHook), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkIsolation(""); !errors.Is(err, ErrUnsafeCustomization) {
-		t.Fatalf("malformed hooks config was not classified as ErrUnsafeCustomization: %v", err)
+	if err := os.WriteFile(wsHook, []byte(active), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkIsolation(sessionDir); !errors.Is(err, ErrUnsafeCustomization) {
+		t.Fatalf("active workspace hook was allowed: %v", err)
+	}
+	if err := os.WriteFile(wsHook, []byte(`{"my-hook":{"enabled":false,"SessionStart":[{"command":"disabled"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkIsolation(sessionDir); err != nil {
+		t.Fatalf("disabled workspace hook was rejected: %v", err)
+	}
+
+	workHook := filepath.Join(sessionDir, attemptWorkSubdir, ".agents", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(workHook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(workHook, []byte(`{invalid-json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkIsolation(sessionDir); !errors.Is(err, ErrUnsafeCustomization) {
+		t.Fatalf("malformed workdir hooks config was not classified as ErrUnsafeCustomization: %v", err)
 	}
 }
