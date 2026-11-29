@@ -4,11 +4,28 @@ Denova 仅在此记录用户可感知的重大功能、重要不兼容或数据�
 
 Denova records only major user-visible features, important compatibility or data changes, security updates, and fixes affecting core workflows. Internal refactors, test changes, copy edits, and minor UI polish are omitted; see the [Git history](https://github.com/alfredxw/denova/commits/master) for full details.
 
-`Unreleased` 以最近一个已发布版本（当前为 v0.8.0fix4）为比较基线，只描述升级用户最终可感知的净变化；内部接口、实现重构和 v0.5.1 后从未发布的中间格式不计入。
+`Unreleased` 以最近一个已发布版本（当前为 v0.8.0fix5）为比较基线，只描述升级用户最终可感知的净变化；内部接口、实现重构和 v0.5.1 后从未发布的中间格式不计入。
 
-`Unreleased` compares against the latest release (currently v0.8.0fix4) and describes only the final user-visible delta. Internal APIs, implementation refactors, and intermediate formats never released after v0.5.1 are excluded.
+`Unreleased` compares against the latest release (currently v0.8.0fix5) and describes only the final user-visible delta. Internal APIs, implementation refactors, and intermediate formats never released after v0.5.1 are excluded.
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
+
+## [v0.8.0fix5] - 2026-11-29
+
+### Brief / 简要说明
+
+#### 中文
+
+- 将 Antigravity CLI（`agy`）外部运行时从临时 `--agent` 自定义代理切换为隔离 `HOME` 下的默认代理，规避 `agy 1.5.17+` 对自定义代理的 4× 高倍率配额消耗，全面恢复 1× 标准费率。
+
+#### English
+
+- Switches the Antigravity CLI (`agy`) runtime from temporary `--agent` custom agents to the default agent inside an isolated `HOME`, eliminating the 4x custom-agent quota multiplier on `agy 1.5.17+` for standard 1x billing.
+
+### Fixed / 修复
+
+- 移除临时 `--agent` 生成与调用，改以每会话隔离 `HOME` 与 `<dir>/work/.git` 边界运行 `agy` 默认代理（`agentScript=false`）：完全屏蔽宿主机全局插件、规则、自定义 Agent、MCP、hooks 与父仓库规则，支持超 20 KB 指令按 UTF-8 边界自动拆分到 `AGENTS.md` 与 `rules/denova-part-*.md`、`mcp_config.json` 暴露 `denova` 工具、白名单导入惰性路由配置及无密钥环 Linux 容器 OAuth 凭据双向原子同步；旧 `--agent` 缓存会话在升级后自动无缝重建。
+- Removes temporary `--agent` definitions and runs `agy` on the default agent (`agentScript=false`) inside a per-attempt isolated `HOME` with a `<dir>/work/.git` discovery boundary: blocks host global plugins, skills, rules, custom agents, MCP servers, hooks, and parent repository rules, chunks instructions across `AGENTS.md` and `rules/denova-part-*.md`, exposes scoped `denova` MCP tools via `mcp_config.json`, forwards only allowlisted inert routing settings, and syncs file-based OAuth credentials bidirectionally for headless Linux containers; legacy `--agent` cached sessions rebuild transparently.
 
 ## [v0.8.0fix4] - 2026-11-27
 
