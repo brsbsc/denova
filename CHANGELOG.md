@@ -4,13 +4,13 @@ Denova 仅在此记录用户可感知的重大功能、重要不兼容或数据�
 
 Denova records only major user-visible features, important compatibility or data changes, security updates, and fixes affecting core workflows. Internal refactors, test changes, copy edits, and minor UI polish are omitted; see the [Git history](https://github.com/alfredxw/denova/commits/master) for full details.
 
-`Unreleased` 以最近一个已发布版本（当前为 v0.8.0fix5）为比较基线，只描述升级用户最终可感知的净变化；内部接口、实现重构和 v0.5.1 后从未发布的中间格式不计入。
+`Unreleased` 以最近一个已发布版本（当前为 v0.9.0）为比较基线，只描述升级用户最终可感知的净变化；内部接口、实现重构和 v0.5.1 后从未发布的中间格式不计入。
 
-`Unreleased` compares against the latest release (currently v0.8.0fix5) and describes only the final user-visible delta. Internal APIs, implementation refactors, and intermediate formats never released after v0.5.1 are excluded.
+`Unreleased` compares against the latest release (currently v0.9.0) and describes only the final user-visible delta. Internal APIs, implementation refactors, and intermediate formats never released after v0.5.1 are excluded.
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
-## [Unreleased]
+## [v0.9.0] - 2026-12-10
 
 ### Brief / 简要说明
 
@@ -23,6 +23,7 @@ Denova records only major user-visible features, important compatibility or data
   - 写作工作台新增并排参考分屏，可对照查看章节、大纲与资料条目；支持在任意章节上/下方插入章节、删除自动顺延编号与手动重新编号（支持全书连续/分卷编号切换与自动备份），并支持按卷、章和大纲范围导出 TXT。
   - 统一版本快照、Agent 回合检查点与批注审阅：每轮文件改动直接绑定至对话审阅卡片并支持按轮/按文件撤销（移除独立重做按钮），升级打开 `v0.8.0` 数据时自动备份并迁移待处理批注；新增提示词缓存写入 token 统计与流式中断恢复加固。
   - 修复 Gemini 原生协议多轮工具调用重放空分片导致 HTTP 400、Native 开启 Goal 后无法发送消息或检查上下文、Native 游戏跨协议重复重放与旧 `provider-continuation` 残留（自动备份并迁移 `v0.8.0` 故事日志），并保留本仓库 Antigravity CLI 隔离 `HOME` 1× 计费与持久化 MCP 桥接绑定。
+- 精简为纯自构建多架构 Docker 镜像仓库：移除非 Docker 平台产物与上游自动镜像工作流，禁用容器内宿主机二进制自更新与无意义的 GitHub Releases 检查，并加固全量版本恢复（保护 >16 MiB 大文件、`.gitignore` 与依赖目录）及同轮多次模型重试的流式撤回。
 
 #### English
 
@@ -33,6 +34,7 @@ Denova records only major user-visible features, important compatibility or data
   - Adds a side-by-side Writing Reference Pane for chapters, outlines, and Lore; adds chapter insertion, delete-with-auto-renumber, and manual renumbering (continuous or per-volume, with automatic backup), plus scoped TXT export by volume, chapter, or outline range.
   - Unifies version snapshots, per-turn Agent checkpoints, and document/diff comments under one store with per-turn and per-file undo (replacing the separate redo button); pending `v0.8.0` review comments are backed up and migrated automatically on open. Also tracks prompt cache-write token usage and hardens stream recovery.
   - Fixes native Gemini HTTP 400 errors on multi-turn tool-call replay, Native Goal messaging and context inspection, duplicate replay and stale `provider-continuation` reuse in Native Game across Anthropic/OpenAI Responses/Gemini (with automatic backup and migration for `v0.8.0` story journals), while preserving the fork's isolated-`HOME` 1x Antigravity CLI runtime and persisted MCP bridge bindings.
+- Streamlines the repository to self-built multi-arch Docker images only: removes non-Docker platform packaging and the upstream release mirror workflow, disables host binary self-update polling inside containers, and hardens full-workspace version restore (preserving >16 MiB files, `.gitignore` paths, and dependency directories) alongside multi-retry stream retractions.
 
 ## [v0.8.0fix5] - 2026-11-29
 
