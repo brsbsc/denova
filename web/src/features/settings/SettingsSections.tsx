@@ -378,20 +378,24 @@ export const SettingsSections = memo(function SettingsSections({ layered, draft,
     ),
     'updates': (
       <>
-        {!desktopBridge() && <>
-        <BoolTri label={t('settings.updates.autoCheck')} value={draft.update_check_enabled ?? null}
-                 inherited={inherited.update_check_enabled}
-                 onChange={(v) => setField('update_check_enabled', v)} />
-        <BoolTri label={t('settings.updates.autoDownload')} value={draft.update_download_enabled ?? null}
-                 inherited={inherited.update_download_enabled}
-                 onChange={(v) => setField('update_download_enabled', v)} />
-        <p className="text-xs text-[var(--nova-text-muted)]">{t('settings.updates.autoHint')}</p>
-        </>}
-        <SettingsPageVisibility.Consumer>{visible => (
-          <UpdateSettings visible={visible} />
-        )}</SettingsPageVisibility.Consumer>
+        {!layered?.runtime?.managed_agent_clis && (
+          <>
+            {!desktopBridge() && <>
+            <BoolTri label={t('settings.updates.autoCheck')} value={draft.update_check_enabled ?? null}
+                     inherited={inherited.update_check_enabled}
+                     onChange={(v) => setField('update_check_enabled', v)} />
+            <BoolTri label={t('settings.updates.autoDownload')} value={draft.update_download_enabled ?? null}
+                     inherited={inherited.update_download_enabled}
+                     onChange={(v) => setField('update_download_enabled', v)} />
+            <p className="text-xs text-[var(--nova-text-muted)]">{t('settings.updates.autoHint')}</p>
+            </>}
+            <SettingsPageVisibility.Consumer>{visible => (
+              <UpdateSettings visible={visible} />
+            )}</SettingsPageVisibility.Consumer>
+          </>
+        )}
         {layered?.runtime?.managed_agent_clis && (
-          <div className="flex flex-col gap-2 border-t border-[var(--nova-border)] pt-3">
+          <div className="flex flex-col gap-2">
             <h3 className="px-2 text-sm font-medium">{t('settings.updates.agentCliTitle')}</h3>
             <BoolTri
               label={t('settings.updates.agentCliAutoUpdate')}

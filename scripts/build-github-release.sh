@@ -57,17 +57,6 @@ copy_if_exists() {
   fi
 }
 
-checksum_file() {
-  local file="$1"
-  local name
-  name="$(basename "${file}")"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "${file}" | awk -v name="${name}" '{print $1 "  " name}'
-    return
-  fi
-  shasum -a 256 "${file}" | awk -v name="${name}" '{print $1 "  " name}'
-}
-
 release_version_without_prefix() {
   printf '%s' "${VERSION#v}"
 }
@@ -170,9 +159,7 @@ for target in "${TARGETS[@]}"; do
 
   chmod 0755 "${package_dir}/denova"
 
-  mkdir -p "${package_dir}/web"
   cp -R "${ROOT_DIR}/skills" "${package_dir}/skills"
-  copy_if_exists "${ROOT_DIR}/config.toml" "${package_dir}/"
   copy_if_exists "${ROOT_DIR}/README.md" "${package_dir}/"
   copy_if_exists "${ROOT_DIR}/README.en.md" "${package_dir}/"
   copy_if_exists "${ROOT_DIR}/CHANGELOG.md" "${package_dir}/"
@@ -182,13 +169,6 @@ for target in "${TARGETS[@]}"; do
     cd "${BUILD_DIR}/${package_name}"
     tar -czf "${DIST_DIR}/${package_name}.tar.gz" denova
   )
-done
-
-echo "==> Writing checksums.txt"
-: > "${DIST_DIR}/checksums.txt"
-for file in "${DIST_DIR}"/denova-webui-"${VERSION}"-*.tar.gz; do
-  [[ -f "${file}" ]] || continue
-  checksum_file "${file}" >> "${DIST_DIR}/checksums.txt"
 done
 
 echo "==> Linux Docker bundles ready: ${DIST_DIR}"

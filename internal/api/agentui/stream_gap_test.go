@@ -105,10 +105,10 @@ func TestStreamEncoderAnchorableTracksOpenPartsToolsAndModelRetry(t *testing.T) 
 	// A partial retry must close open prose and clear retracted tool calls so
 	// re-anchoring stays enabled and Finish does not synthesize tool-output-error.
 	step(false, "thinking", map[string]any{"run_id": "run", "display_segment_id": "seg-partial", "content": "half"})
-	step(true, "model_retry", map[string]any{"run_id": "run", "output_state": "partial", "discard_ids": []any{"seg-partial"}})
+	step(true, "model_retry", map[string]any{"run_id": "run", "response_ordinal": 1, "attempt": 1, "output_state": "partial", "discard_ids": []any{"seg-partial"}})
 	step(false, "thinking", map[string]any{"run_id": "run", "display_segment_id": "seg-broken", "content": "retry"})
 	step(false, "tool_call", map[string]any{"run_id": "run", "id": "tool-broken", "name": "write", "args": `{"p":`})
-	step(true, "model_retry", map[string]any{"run_id": "run", "output_state": "partial", "discard_ids": []string{"seg-broken", "tool-broken"}})
+	step(true, "model_retry", map[string]any{"run_id": "run", "response_ordinal": 1, "attempt": 2, "output_state": "partial", "discard_ids": []string{"seg-broken", "tool-broken"}})
 	step(false, "chunk", map[string]any{"run_id": "run", "display_segment_id": "seg-ok", "content": "answer"})
 	step(true, "token_usage", map[string]any{"run_id": "run", "input_tokens": 10})
 	step(false, "done", map[string]any{})
@@ -117,9 +117,21 @@ func TestStreamEncoderAnchorableTracksOpenPartsToolsAndModelRetry(t *testing.T) 
 	if !done {
 		t.Fatal("stream did not finish")
 	}
+	retryIDs := map[string]bool{}
 	for _, chunk := range chunks {
 		if chunk["type"] == "tool-output-error" {
 			t.Fatalf("retracted tool call emitted spurious tool-output-error: %#v", chunk)
 		}
+		if chunk["type"] == DataTypeActivity {
+			if data, _ := chunk["data"].(map[string]any); data["event"] == "model_retry" {
+				id, _ := chunk["id"].(string)
+				if id != "" {
+					retryIDs[id] = true
+				}
+			}
+		}
+	}
+	if len(retryIDs) != 2 {
+		t.Fatalf("model_retry chunk IDs = %v, want 2 distinct IDs across retries", retryIDs)
 	}
 }

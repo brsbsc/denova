@@ -16,6 +16,7 @@ import (
 	"denova/internal/localfs"
 
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -453,11 +454,14 @@ func atomicWriteRestoreFile(root *os.Root, rel string, data []byte, mode os.File
 }
 
 func (s *Service) removeVisibleFilesAbsentFromTarget(target map[string]versionFileData) error {
-	err := walkVersionFiles(context.Background(), s.workspace, s.workspace, s.nestedExcludedRel(), func(path, rel string, _ os.FileInfo) error {
+	err := walkVersionFiles(context.Background(), s.workspace, s.workspace, s.nestedExcludedRel(), func(path, rel string, info os.FileInfo) error {
 		if assetstore.IsRetained(rel) {
 			return nil
 		}
 		if _, ok := target[rel]; ok {
+			return nil
+		}
+		if info.Size() > MaxVersionFileBytes {
 			return nil
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -569,6 +573,10 @@ func restoreProtectedDirMoves(moves []protectedDirMove) error {
 
 func (s *Service) removeEmptyVisibleDirs() error {
 	extraExcludedRel := s.nestedExcludedRel()
+	var patterns []gitignore.Pattern
+	readGitignoreInto(filepath.Join(s.workspace, ".gitignore"), nil, &patterns)
+	matcher := gitignore.NewMatcher(patterns)
+
 	dirs := []string{}
 	err := filepath.WalkDir(s.workspace, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -584,8 +592,16 @@ func (s *Service) removeEmptyVisibleDirs() error {
 		if err != nil {
 			return nil
 		}
-		if isVersionWalkExcluded(filepath.ToSlash(rel), entry.Name(), extraExcludedRel, true) {
+		slashRel := filepath.ToSlash(rel)
+		if isVersionWalkExcluded(slashRel, entry.Name(), extraExcludedRel, true) {
 			return filepath.SkipDir
+		}
+		segments := strings.Split(slashRel, "/")
+		if len(patterns) > 0 && !isManagedMetadataPath(slashRel) && matcher.Match(segments, true) {
+			return filepath.SkipDir
+		}
+		if readGitignoreInto(filepath.Join(path, ".gitignore"), segments, &patterns) {
+			matcher = gitignore.NewMatcher(patterns)
 		}
 		dirs = append(dirs, path)
 		return nil

@@ -17,6 +17,7 @@ cp "${ROOT_DIR}/scripts/build-github-release.sh" "${TEST_ROOT}/scripts/"
 printf '{"version":"1.2.3"}\n' > "${TEST_ROOT}/web/package.json"
 printf 'tested frontend\n' > "${TEST_ROOT}/web/dist/index.html"
 printf 'skill fixture\n' > "${TEST_ROOT}/skills/fixture.md"
+printf 'port = 8080\n' > "${TEST_ROOT}/config.toml"
 printf '## [v1.2.3]\n### Brief / 简要说明\nRelease fixture.\n' > "${TEST_ROOT}/CHANGELOG.md"
 printf '<strong>v1.2.3</strong>\n' > "${TEST_ROOT}/README.md"
 cp "${TEST_ROOT}/README.md" "${TEST_ROOT}/README.en.md"
@@ -55,23 +56,18 @@ unset GITHUB_REPOSITORY
 bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 > "${TEST_ROOT}/build.log"
 assets="${TEST_ROOT}/dist/github-release"
 test "$(find "${assets}" -maxdepth 1 -name 'denova-webui-v1.2.3-*.tar.gz' -type f | wc -l | tr -d ' ')" = 2
-test "$(wc -l < "${assets}/checksums.txt" | tr -d ' ')" = 2
+test ! -e "${assets}/checksums.txt"
 test ! -e "${assets}/RELEASE_NOTES.md"
 test ! -e "${assets}/install.sh"
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "${assets}" && sha256sum -c checksums.txt)
-else
-  (cd "${assets}" && shasum -a 256 -c checksums.txt)
-fi
 mkdir "${TEST_ROOT}/extracted"
 tar -xzf "${assets}/denova-webui-v1.2.3-linux-x64.tar.gz" -C "${TEST_ROOT}/extracted"
 package="${TEST_ROOT}/extracted/denova"
 test -x "${package}/denova"
 test ! -e "${package}/denova-updater"
+test ! -e "${package}/web"
+test ! -e "${package}/config.toml"
 test -x "${package}/tools/rg"
 test -s "${package}/licenses/ripgrep/LICENSE-MIT"
-test -d "${package}/web"
-test -z "$(find "${package}/web" -mindepth 1 -print -quit)"
 cmp "${package}/skills/fixture.md" "${TEST_ROOT}/skills/fixture.md"
 cmp "${TEST_ROOT}/internal/webfs/dist/index.html" "${DENOVA_RELEASE_FRONTEND_DIR}/index.html"
 

@@ -34,6 +34,11 @@ export class AgentStreamProjection {
           }))
           return
         }
+        if (data.event === 'model_retry' && Array.isArray(data.discard_ids)) {
+          for (const id of data.discard_ids) {
+            if (typeof id === 'string' && id) this.active.delete(id)
+          }
+        }
       }
       if (!chunk.transient) this.publish(`data:${chunk.type}:${chunk.id || ++this.sequence}`, chunk as Part, false)
       return

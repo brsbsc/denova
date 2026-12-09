@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	workspacelayout "denova/internal/workspace"
@@ -199,6 +201,70 @@ func isVersionWalkExcluded(slashRel, baseName, extraExcludedRel string, isDir bo
 	return isVersionExcludedRelPath(slashRel) ||
 		(extraExcludedRel != "" && (slashRel == extraExcludedRel || strings.HasPrefix(slashRel, extraExcludedRel+"/"))) ||
 		(isDir && defaultIgnoredDirs[baseName])
+}
+
+type workspaceGitignoreCache struct {
+	workspace string
+	mu        sync.Mutex
+	loaded    map[string]bool
+	patterns  map[string][]gitignore.Pattern
+	matchers  map[string]gitignore.Matcher
+}
+
+func newWorkspaceGitignoreCache(workspace string) *workspaceGitignoreCache {
+	return &workspaceGitignoreCache{
+		workspace: workspace,
+		loaded:    make(map[string]bool),
+		patterns:  make(map[string][]gitignore.Pattern),
+		matchers:  make(map[string]gitignore.Matcher),
+	}
+}
+
+func (c *workspaceGitignoreCache) matcherForDir(cleanDir string) gitignore.Matcher {
+	if c == nil || strings.TrimSpace(c.workspace) == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.matcherForDirLocked(cleanDir)
+}
+
+func (c *workspaceGitignoreCache) matcherForDirLocked(cleanDir string) gitignore.Matcher {
+	if c.loaded[cleanDir] {
+		return c.matchers[cleanDir]
+	}
+	var basePatterns []gitignore.Pattern
+	var baseMatcher gitignore.Matcher
+	var domain []string
+	gitignorePath := filepath.Join(c.workspace, ".gitignore")
+	if cleanDir != "" {
+		parent := path.Dir(cleanDir)
+		if parent == "." {
+			parent = ""
+		}
+		baseMatcher = c.matcherForDirLocked(parent)
+		basePatterns = c.patterns[parent]
+		domain = strings.Split(cleanDir, "/")
+		gitignorePath = filepath.Join(c.workspace, filepath.FromSlash(cleanDir), ".gitignore")
+	}
+	var local []gitignore.Pattern
+	if !readGitignoreInto(gitignorePath, domain, &local) {
+		c.loaded[cleanDir] = true
+		c.patterns[cleanDir] = basePatterns
+		c.matchers[cleanDir] = baseMatcher
+		return baseMatcher
+	}
+	combined := make([]gitignore.Pattern, 0, len(basePatterns)+len(local))
+	combined = append(combined, basePatterns...)
+	combined = append(combined, local...)
+	var matcher gitignore.Matcher
+	if len(combined) > 0 {
+		matcher = gitignore.NewMatcher(combined)
+	}
+	c.loaded[cleanDir] = true
+	c.patterns[cleanDir] = combined
+	c.matchers[cleanDir] = matcher
+	return matcher
 }
 
 // walkVersionFiles keeps status, snapshots, and restoration on one visibility

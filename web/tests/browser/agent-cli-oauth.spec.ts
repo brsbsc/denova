@@ -322,12 +322,16 @@ test('Settings exposes agent_cli_auto_update only in managed CLI mode and lists 
 
   // Updates hides external CLI auto-update toggle when managed_agent_clis is false.
   await page.getByRole('button', { name: '软件更新', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: '自动检查更新', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: '外部 Agent CLI', exact: true })).toHaveCount(0)
 
-  // Enable managed_agent_clis and reload: toggle appears and persists real PATCH /api/settings.
+  // Enable managed_agent_clis and reload: container mode hides host binary self-update
+  // controls and shows external CLI auto-update toggle persisting real PATCH /api/settings.
   managedFlag = true
   await page.reload()
   await page.getByRole('button', { name: '软件更新', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: '自动检查更新', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '检查更新', exact: true })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: '外部 Agent CLI', exact: true })).toBeVisible()
   const cliAutoUpdate = page.getByRole('combobox', { name: '自动更新已安装的 CLI', exact: true })
   await expect(cliAutoUpdate).toBeVisible()

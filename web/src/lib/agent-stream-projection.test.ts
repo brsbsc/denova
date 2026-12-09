@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AgentStreamProjection, applyAgentStreamUpdates } from './agent-stream-projection'
-import type { AgentUIMessage } from './agent-ui'
+import { normalizeAgentUIMessages, type AgentUIMessage } from './agent-ui'
 import { buildAgentMessageViews } from './agent-message-view'
 
 describe('Agent display stream projection', () => {
@@ -73,5 +73,45 @@ describe('Agent display stream projection', () => {
     ])
     expect(messages).toHaveLength(3)
     expect(messages[2].parts[0]).toMatchObject({ data: { status: 'resolved' } })
+  })
+
+  it('keeps earlier retry discard_ids intact when a run retries twice', () => {
+    const projection = new AgentStreamProjection()
+    projection.consume({ type: 'start', messageId: 'run-1', messageMetadata: { run_id: 'run-1' } })
+    projection.consume({ type: 'text-start', id: 'seg-1', providerMetadata: { agent: { run_id: 'run-1', display_segment_id: 'seg-1' } } })
+    projection.consume({ type: 'text-delta', id: 'seg-1', delta: 'Broken draft 1' })
+    projection.consume({ type: 'text-end', id: 'seg-1' })
+    projection.consume({ type: 'tool-input-start', toolCallId: 'tool-1', toolName: 'write' })
+    projection.consume({
+      type: 'data-agent-activity',
+      id: 'model_retry-run-1-o1-a1',
+      data: { event: 'model_retry', run_id: 'run-1', response_ordinal: 1, attempt: 1, discard_ids: ['seg-1', 'tool-1'] },
+    })
+    let messages = applyAgentStreamUpdates([], projection.takeUpdates())
+
+    projection.consume({ type: 'text-start', id: 'seg-2', providerMetadata: { agent: { run_id: 'run-1', display_segment_id: 'seg-2' } } })
+    projection.consume({ type: 'text-delta', id: 'seg-2', delta: 'Broken draft 2' })
+    projection.consume({ type: 'text-end', id: 'seg-2' })
+    projection.consume({ type: 'tool-input-start', toolCallId: 'tool-2', toolName: 'write' })
+    projection.consume({
+      type: 'data-agent-activity',
+      id: 'model_retry-run-1-o1-a2',
+      data: { event: 'model_retry', run_id: 'run-1', response_ordinal: 1, attempt: 2, discard_ids: ['seg-2', 'tool-2'] },
+    })
+    messages = applyAgentStreamUpdates(messages, projection.takeUpdates())
+
+    projection.consume({ type: 'text-start', id: 'seg-ok', providerMetadata: { agent: { run_id: 'run-1', display_segment_id: 'seg-ok' } } })
+    projection.consume({ type: 'text-delta', id: 'seg-ok', delta: 'Recovered.' })
+    projection.consume({ type: 'text-end', id: 'seg-ok' })
+    projection.consume({ type: 'finish' })
+    messages = applyAgentStreamUpdates(messages, projection.takeUpdates())
+
+    const normalized = normalizeAgentUIMessages(messages)
+    const views = buildAgentMessageViews(normalized)
+    expect(
+      views
+        .filter(view => view.kind === 'assistant' || view.kind === 'reasoning' || view.kind === 'tool')
+        .map(view => [view.kind, view.content]),
+    ).toEqual([['assistant', 'Recovered.']])
   })
 })

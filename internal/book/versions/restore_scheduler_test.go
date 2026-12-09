@@ -329,6 +329,9 @@ func TestRestorePreservesIgnoredDependencyDirsAndNestedRepoEmptyDirs(t *testing.
 	if err := os.WriteFile(filepath.Join(workspace, "chapters", "ch01.md"), []byte("v1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte("*.env\nignored-dir/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	service := NewService(workspace, repoDir)
 	t.Cleanup(service.Close)
@@ -343,6 +346,30 @@ func TestRestorePreservesIgnoredDependencyDirsAndNestedRepoEmptyDirs(t *testing.
 	}
 	ignoredFile := filepath.Join(workspace, "node_modules", "some-pkg", "index.js")
 	if err := os.WriteFile(ignoredFile, []byte("module.exports = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(workspace, ".env")
+	if err := os.WriteFile(envFile, []byte("API_KEY=secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitignoredFile := filepath.Join(workspace, "ignored-dir", "local.txt")
+	gitignoredEmptyDir := filepath.Join(workspace, "ignored-dir", "empty_sub")
+	if err := os.MkdirAll(gitignoredEmptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gitignoredFile, []byte("draft\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oversizedFile := filepath.Join(workspace, "huge.bin")
+	f, err := os.Create(oversizedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(MaxVersionFileBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 	extraDir := filepath.Join(workspace, "chapters", "extra_vol")
@@ -363,14 +390,10 @@ func TestRestorePreservesIgnoredDependencyDirsAndNestedRepoEmptyDirs(t *testing.
 	if _, err := os.Stat(extraDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected extra_vol dir to be removed after restore, stat err=%v", err)
 	}
-	if _, err := os.Stat(ignoredEmptyDir); err != nil {
-		t.Fatalf("expected ignored dependency empty dir to survive restore: %v", err)
-	}
-	if _, err := os.Stat(ignoredFile); err != nil {
-		t.Fatalf("expected ignored dependency file to survive restore: %v", err)
-	}
-	if _, err := os.Stat(nestedRepoTagsDir); err != nil {
-		t.Fatalf("expected nested repo empty dir refs/tags to survive restore: %v", err)
+	for _, preserved := range []string{ignoredEmptyDir, ignoredFile, envFile, gitignoredFile, gitignoredEmptyDir, oversizedFile, nestedRepoTagsDir} {
+		if _, err := os.Stat(preserved); err != nil {
+			t.Fatalf("expected unversioned path %q to survive restore: %v", preserved, err)
+		}
 	}
 	status, err := service.Status(context.Background(), DefaultAutoSettings())
 	if err != nil {

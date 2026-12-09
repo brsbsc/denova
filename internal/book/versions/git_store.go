@@ -69,17 +69,20 @@ func openStateRepository(workspace, repository string) (*git.Repository, error) 
 }
 
 // versionWorktreeFS hides excluded workspace paths (in-workspace restore
-// staging directories, nested version state, and default-ignored dependency/build
-// trees) from go-git so forced checkouts never traverse or delete them.
+// staging directories, nested version state, default-ignored dependency/build
+// trees, .gitignore-excluded user paths, and oversized files) from go-git so
+// forced checkouts never traverse or delete unversioned user files.
 type versionWorktreeFS struct {
 	billy.Filesystem
 	extraExcludedRel string
+	ignores          *workspaceGitignoreCache
 }
 
 func newVersionWorktreeFS(workspace, extraExcludedRel string) billy.Filesystem {
 	return versionWorktreeFS{
 		Filesystem:       osfs.New(workspace),
 		extraExcludedRel: extraExcludedRel,
+		ignores:          newWorkspaceGitignoreCache(workspace),
 	}
 }
 
@@ -92,13 +95,21 @@ func (f versionWorktreeFS) ReadDir(dir string) ([]os.FileInfo, error) {
 	if cleanDir == "." {
 		cleanDir = ""
 	}
+	matcher := f.ignores.matcherForDir(cleanDir)
 	filtered := make([]os.FileInfo, 0, len(entries))
 	for _, entry := range entries {
 		rel := entry.Name()
 		if cleanDir != "" {
 			rel = cleanDir + "/" + entry.Name()
 		}
-		if isVersionWalkExcluded(rel, entry.Name(), f.extraExcludedRel, entry.IsDir()) {
+		isDir := entry.IsDir()
+		if isVersionWalkExcluded(rel, entry.Name(), f.extraExcludedRel, isDir) {
+			continue
+		}
+		if !isDir && entry.Size() > MaxVersionFileBytes {
+			continue
+		}
+		if matcher != nil && !isManagedMetadataPath(rel) && matcher.Match(strings.Split(rel, "/"), isDir) {
 			continue
 		}
 		filtered = append(filtered, entry)

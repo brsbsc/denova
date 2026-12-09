@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"denova/internal/buildinfo"
+	"denova/internal/hostruntime"
 )
 
 const (
@@ -24,6 +25,9 @@ type Policy struct {
 func (s *Service) beginOperation(operation string) error {
 	if buildinfo.Distribution == "desktop" && operation != "checking" {
 		return errors.New("desktop updates are managed by the desktop application")
+	}
+	if hostruntime.ContainerSandboxEnabled() {
+		return errors.New("container updates are managed by pulling a new Docker image")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -55,7 +59,7 @@ func (s *Service) rememberCheck(check CheckResult) {
 // RunAutomatic is an App-owned worker: its caller owns cancellation, panic
 // recovery and joining. Status only reads these snapshots and never fetches.
 func (s *Service) RunAutomatic(ctx context.Context, policy func() (Policy, error)) {
-	if isDevVersion(s.currentVersion) {
+	if isDevVersion(s.currentVersion) || hostruntime.ContainerSandboxEnabled() {
 		return
 	}
 	timer := time.NewTimer(5 * time.Second)

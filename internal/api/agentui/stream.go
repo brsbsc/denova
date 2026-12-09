@@ -27,6 +27,7 @@ type StreamEncoder struct {
 	textSeq       int
 	reasonIDs     map[string]string
 	reasonSeq     int
+	retrySeq      int
 	toolSeq       int
 	toolInputs    map[string]*strings.Builder
 	startedTool   map[string]string
@@ -173,7 +174,7 @@ func (e *StreamEncoder) WriteEvent(ev appsvc.AgentEvent) error {
 		}
 		payload := cloneMap(data)
 		payload["event"] = ev.Type
-		return e.writeData(DataTypeActivity, eventID(data, ev.Type), payload)
+		return e.writeData(DataTypeActivity, modelRetryEventID(data, &e.retrySeq), payload)
 	default:
 		payload := cloneMap(data)
 		payload["event"] = ev.Type
@@ -659,6 +660,20 @@ func eventID(data map[string]any, fallback string) string {
 		return fallback + "-" + subAgentSessionID
 	}
 	return fallback
+}
+
+func modelRetryEventID(data map[string]any, seq *int) string {
+	if id := readString(data, "id"); id != "" {
+		return id
+	}
+	base := eventID(data, "model_retry")
+	ordinal := readString(data, "response_ordinal")
+	attempt := readString(data, "attempt")
+	if ordinal != "" || attempt != "" {
+		return fmt.Sprintf("%s-o%s-a%s", base, firstNonEmpty(ordinal, "0"), firstNonEmpty(attempt, "0"))
+	}
+	*seq++
+	return fmt.Sprintf("%s-%d", base, *seq)
 }
 
 func readString(data map[string]any, key string) string {

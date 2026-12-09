@@ -112,6 +112,19 @@ func TestDefaultServiceUsesDenovaReleaseRepository(t *testing.T) {
 	}
 }
 
+func TestContainerSandboxDisablesHostSelfUpdater(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("container sandbox applies only on Linux")
+	}
+	t.Setenv(hostruntime.EnvContainerSandbox, "1")
+	service := NewService()
+	service.githubAPIBase = "http://127.0.0.1:1"
+	_, err := service.Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "Docker image") {
+		t.Fatalf("Check in container sandbox = %v, want Docker image guidance error", err)
+	}
+}
+
 func TestReleaseChecksumRequiresChecksumsAsset(t *testing.T) {
 	_, err := (&Service{}).releaseChecksum(context.Background(), githubRelease{}, "denova-v0.2.0-linux-x64.tar.gz")
 	if err == nil || !strings.Contains(err.Error(), "checksums.txt") {

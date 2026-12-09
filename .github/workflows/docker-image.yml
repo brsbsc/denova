@@ -47,12 +47,11 @@ jobs:
             agent/go.sum
       - uses: ./.github/actions/setup-web
       - name: Build Linux release bundles
+        id: source
         run: |
           set -euo pipefail
-          # The first build prepares the frontend; the second reuses it.
-          bash scripts/build-github-release.sh "$RELEASE_TAG" linux-x64
-          DENOVA_RELEASE_FRONTEND_DIR="$GITHUB_WORKSPACE/web/dist" \
-            bash scripts/build-github-release.sh "$RELEASE_TAG" linux-arm64
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          bash scripts/build-github-release.sh "$RELEASE_TAG"
           for arch in amd64 arm64; do
             target=linux-x64
             if [[ "$arch" == arm64 ]]; then target=linux-arm64; fi
@@ -90,6 +89,8 @@ jobs:
           build-args: |
             VERSION=${{ inputs.tag }}
             SOURCE_REPOSITORY=${{ github.repository }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
       - name: Report publication
         run: |
-          echo "Published ghcr.io/brsbsc/denova:$RELEASE_TAG (latest: ${{ inputs.latest }}) for linux/amd64 and linux/arm64." >> "$GITHUB_STEP_SUMMARY"
+          echo "Published ghcr.io/brsbsc/denova:$RELEASE_TAG (latest: ${{ inputs.latest }}, source: ${{ steps.source.outputs.sha }}) for linux/amd64 and linux/arm64." >> "$GITHUB_STEP_SUMMARY"

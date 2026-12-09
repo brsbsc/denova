@@ -8,13 +8,14 @@ import (
 
 	"denova/config"
 	"denova/internal/buildinfo"
+	"denova/internal/hostruntime"
 	"denova/internal/update"
 )
 
 // Update scheduling belongs to the App, never to a browser or Agent runtime.
 // Both workers share root cancellation and are joined by App.Close.
 func (a *App) startSoftwareUpdates(ctx context.Context) {
-	if buildinfo.Distribution == "desktop" {
+	if buildinfo.Distribution == "desktop" || hostruntime.ContainerSandboxEnabled() {
 		return
 	}
 	for _, work := range []func(context.Context){
