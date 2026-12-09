@@ -536,15 +536,10 @@ function mergeDuplicateAgentUIPart(existing: AgentUIMessage['parts'][number], in
     return dataPartStatusRank(incomingStatus) >= dataPartStatusRank(existingStatus) ? incoming : existing
   }
   if (type === 'text' || type === 'reasoning') {
-    // The stream resumed in the middle of this segment. Canonical history holds
-    // everything before the resume point and may already overlap the first live
-    // characters; the live part says exactly where in the segment it starts.
-    const start = liveSegmentStart(incomingRaw)
     const previousText = readString(existingRaw.text)
     const liveText = readString(incomingRaw.text)
-    const nextText = start > 0 ? previousText.slice(0, start) + liveText : liveText
-    if (start === 0 && !previousText.startsWith(nextText) && !nextText.startsWith(previousText)) return undefined
-    const text = start === 0 && previousText.length > nextText.length ? previousText : nextText
+    if (!previousText.startsWith(liveText) && !liveText.startsWith(previousText)) return undefined
+    const text = previousText.length > liveText.length ? previousText : liveText
     const id = readString(incomingRaw.id) || readString(existingRaw.id)
     // State follows the current connection even when its replay is behind the
     // durable body. In particular, a stored partial segment is marked done.
@@ -553,12 +548,6 @@ function mergeDuplicateAgentUIPart(existing: AgentUIMessage['parts'][number], in
     }
   }
   return incoming
-}
-
-/** Where a live content part starts inside its display segment, in UTF-16 units. */
-function liveSegmentStart(raw: Record<string, unknown>) {
-  const start = objectData(objectData(raw.providerMetadata).agent).display_segment_offset
-  return typeof start === 'number' && Number.isSafeInteger(start) ? start : 0
 }
 
 function mergeAgentMessageMetadata(left?: AgentMessageMetadata, right?: AgentMessageMetadata): AgentMessageMetadata | undefined {

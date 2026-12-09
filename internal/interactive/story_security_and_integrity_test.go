@@ -313,9 +313,6 @@ func TestReadOnlyQueriesDoNotMigrateCanonicalStoryJSONL(t *testing.T) {
 	}
 
 	reader := NewStore(root)
-	if _, _, err := reader.FindDomainTurnCommit(story.ID, "main", DomainCommitIdentity{CommandID: "c1", OperationID: "o1", Cycle: 1}, "sha256:00"); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := reader.FindRecentDomainTurnCommit(story.ID, "main", DomainCommitIdentity{CommandID: "c1", OperationID: "o1", Cycle: 1}, "sha256:00"); err != nil {
 		t.Fatal(err)
 	}
@@ -353,15 +350,15 @@ func TestReadOnlyQueriesDoNotMigrateCanonicalStoryJSONL(t *testing.T) {
 	}
 
 	coldReader := NewStore(root)
-	// openStoryJournalLocked(false) does not rewrite the file even when index version is 0.
-	_, _, _ = coldReader.FindDomainTurnCommit(story.ID, "main", DomainCommitIdentity{CommandID: "c1", OperationID: "o1", Cycle: 1}, "sha256:00")
+	// Read-only recent commit lookup does not rewrite the file even when index version is 0.
+	_, _, _ = coldReader.FindRecentDomainTurnCommit(story.ID, "main", DomainCommitIdentity{CommandID: "c1", OperationID: "o1", Cycle: 1}, "sha256:00")
 	_ = coldReader.Close()
 	stillUnmigrated, err := os.ReadFile(seed.storyPath(story.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Contains(stillUnmigrated, []byte("context_compaction")) {
-		t.Fatal("read-only FindDomainTurnCommit unexpectedly ran compaction migration")
+		t.Fatal("read-only FindRecentDomainTurnCommit unexpectedly ran compaction migration")
 	}
 
 	migrator := NewStore(root)

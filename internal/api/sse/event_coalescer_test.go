@@ -1,14 +1,10 @@
 package sse
 
 import (
-	"context"
-	"errors"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
-	agentrun "denova/internal/agents/run"
 	novaApp "denova/internal/app"
 	apptask "denova/internal/app/task"
 )
@@ -95,52 +91,45 @@ func TestWriteCoalescedTaskEventStreamFlushesBeforeSemanticBoundary(t *testing.T
 	}
 }
 
-func TestCoalesceTaskEventsMergesDeltasStampedWithSegmentOffsets(t *testing.T) {
-	events := []apptask.Event{
-		{Cursor: 7, Event: novaApp.AgentEvent{Type: "thinking", Data: map[string]any{"content": "逐", "run_id": "run-1", agentrun.DisplaySegmentOffsetKey: 40}}},
-		{Cursor: 8, Event: novaApp.AgentEvent{Type: "thinking", Data: map[string]any{"content": "字", "run_id": "run-1", agentrun.DisplaySegmentOffsetKey: 41}}},
-	}
-
-	coalesced := coalesceTaskEvents(events)
-	if len(coalesced) != 1 || coalesced[0].Cursor != 8 || coalesced[0].Event.DataString("content") != "逐字" {
-		t.Fatalf("coalesced events = %#v, want one frame", coalesced)
-	}
-	// The merged frame starts where its first delta started.
-	if data, _ := coalesced[0].Event.Data.(map[string]any); data[agentrun.DisplaySegmentOffsetKey] != 40 {
-		t.Fatalf("merged frame offset = %#v, want 40", coalesced[0].Event.Data)
-	}
-}
-
-func TestWriteCoalescedTaskEventStreamBoundsBurstBeforeReanchorBudget(t *testing.T) {
+func TestWriteCoalescedTaskEventStreamCapsSingleCoalescedFrameBytes(t *testing.T) {
 	// Mirror a fast 1.6 MB burst arriving inside a single coalesce window:
-	// HandleLive must still re-anchor near the 1 MiB budget instead of letting
-	// one unbounded coalesced frame swallow the entire segment tail.
+	// coalescing must flush bounded frames instead of building one megabyte-scale frame.
 	chunk := strings.Repeat("Budget reasoning with no tool boundary. ", 200) // 8000 bytes
 	events := make(chan apptask.Event, 200)
-	offset := 0
 	for index := 1; index <= 200; index++ {
 		events <- apptask.Event{
 			Cursor: uint64(index),
 			Event: novaApp.AgentEvent{
 				Type: "thinking",
 				Data: map[string]any{
-					"run_id":                         "run-1",
-					"display_segment_id":             "segment-1",
-					"content":                        chunk,
-					agentrun.DisplaySegmentOffsetKey: offset,
+					"run_id":             "run-1",
+					"display_segment_id": "segment-1",
+					"content":            chunk,
 				},
 			},
 		}
-		offset += len(chunk)
 	}
 	close(events)
 
-	handler := newUIWriteHandler(context.Background(), io.Discard)
-	item, err := writeCoalescedTaskEventStream(events, handler.HandleLive)
-	if !errors.Is(err, errUIStreamReanchor) {
-		t.Fatalf("writeCoalescedTaskEventStream() err = %v, want errUIStreamReanchor", err)
+	var frames []apptask.Event
+	if _, err := writeCoalescedTaskEventStream(events, func(event apptask.Event) error {
+		frames = append(frames, event)
+		return nil
+	}); err != nil {
+		t.Fatalf("writeCoalescedTaskEventStream() err = %v", err)
 	}
-	if item.Cursor >= 160 {
-		t.Fatalf("re-anchored too late at cursor=%d (written=%d bytes), want well before end of 200-frame burst", item.Cursor, handler.written.bytes)
+	if len(frames) < 25 {
+		t.Fatalf("flushed frames = %d, want at least 25 bounded frames", len(frames))
+	}
+	totalBytes := 0
+	for i, frame := range frames {
+		n := len(frame.Event.DataString("content"))
+		if n > taskEventCoalesceMaxBytes {
+			t.Fatalf("frame %d content length = %d, exceeds cap %d", i, n, taskEventCoalesceMaxBytes)
+		}
+		totalBytes += n
+	}
+	if want := 200 * len(chunk); totalBytes != want {
+		t.Fatalf("total concatenated content bytes = %d, want %d", totalBytes, want)
 	}
 }

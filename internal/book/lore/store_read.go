@@ -185,10 +185,6 @@ func (s *Store) ResidentContextMarkdown() (string, error) {
 	return strings.TrimSpace(sb.String()), nil
 }
 
-func (s *Store) IndexMarkdown() (string, error) {
-	return s.SearchIndexMarkdown(IndexOptions{ExcludeResident: true, OmitTitle: true})
-}
-
 func (s *Store) ProgressiveContextMarkdown() (string, error) {
 	collection, err := s.loadOrCreate()
 	if err != nil {

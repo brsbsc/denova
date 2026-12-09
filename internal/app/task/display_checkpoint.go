@@ -416,9 +416,7 @@ func taskDisplayMergeKey(data map[string]any, skipField string) string {
 	}
 	keys := make([]string, 0, len(data))
 	for key := range data {
-		// The segment offset says where a delta starts, not what it belongs to:
-		// the merged event keeps the first delta's offset.
-		if key != skipField && key != agentrun.DisplaySegmentOffsetKey {
+		if key != skipField {
 			keys = append(keys, key)
 		}
 	}

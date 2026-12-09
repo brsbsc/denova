@@ -16,17 +16,6 @@ import (
 
 // A lore-only restore must also restore the files its target collection uses.
 // Additional files remain immutable history and are never garbage-collected here.
-func (s *Service) loreRestorePaths(id string, paths []string) ([]string, error) {
-	if !slices.Contains(paths, lore.ItemsRelativePath) {
-		return paths, nil
-	}
-	target, err := s.commitFiles(id)
-	if err != nil {
-		return nil, err
-	}
-	return s.loreRestorePathsWithTarget(id, paths, target)
-}
-
 func (s *Service) loreRestorePathsWithTarget(id string, paths []string, target map[string]versionFileData) ([]string, error) {
 	if !slices.Contains(paths, lore.ItemsRelativePath) {
 		return paths, nil
@@ -57,18 +46,6 @@ func (s *Service) loreRestorePathsWithTarget(id string, paths []string, target m
 
 // Git's forced checkout deletes tracked files absent from the target. Preserve
 // newer media inside an excluded staging dir in workspace, then put it back even if checkout fails.
-func (s *Service) preservingNewerLoreMedia(id string, restore func() error) error {
-	target, err := s.commitFiles(id)
-	if err != nil {
-		return err
-	}
-	files, err := s.collectVisibleFiles()
-	if err != nil {
-		return err
-	}
-	return s.preservingNewerLoreMediaWithSnapshots(target, files, restore)
-}
-
 func (s *Service) preservingNewerLoreMediaWithSnapshots(target map[string]versionFileData, files []versionFileData, restore func() error) (result error) {
 	retained := make([]versionFileData, 0)
 	for _, file := range files {

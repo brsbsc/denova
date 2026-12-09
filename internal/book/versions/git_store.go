@@ -65,17 +65,22 @@ func openStateRepository(workspace, repository string) (*git.Repository, error) 
 		}
 		return nil, err
 	}
-	return git.Open(detachedRepositoryStorage(repository), newVersionWorktreeFS(workspace))
+	return git.Open(detachedRepositoryStorage(repository), newVersionWorktreeFS(workspace, nestedVersionRepoExcludedRel(workspace, repository)))
 }
 
-// versionWorktreeFS hides in-workspace restore staging directories from go-git
-// so forced checkouts never delete staged .denova backups or retained media.
+// versionWorktreeFS hides excluded workspace paths (in-workspace restore
+// staging directories, nested version state, and default-ignored dependency/build
+// trees) from go-git so forced checkouts never traverse or delete them.
 type versionWorktreeFS struct {
 	billy.Filesystem
+	extraExcludedRel string
 }
 
-func newVersionWorktreeFS(workspace string) billy.Filesystem {
-	return versionWorktreeFS{Filesystem: osfs.New(workspace)}
+func newVersionWorktreeFS(workspace, extraExcludedRel string) billy.Filesystem {
+	return versionWorktreeFS{
+		Filesystem:       osfs.New(workspace),
+		extraExcludedRel: extraExcludedRel,
+	}
 }
 
 func (f versionWorktreeFS) ReadDir(dir string) ([]os.FileInfo, error) {
@@ -83,13 +88,17 @@ func (f versionWorktreeFS) ReadDir(dir string) ([]os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	cleanDir := filepath.ToSlash(filepath.Clean(dir))
-	if cleanDir != "." && cleanDir != "/" && cleanDir != "" {
-		return entries, nil
+	cleanDir := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(dir)), "/")
+	if cleanDir == "." {
+		cleanDir = ""
 	}
 	filtered := make([]os.FileInfo, 0, len(entries))
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), versionRestoreStagingPrefix) {
+		rel := entry.Name()
+		if cleanDir != "" {
+			rel = cleanDir + "/" + entry.Name()
+		}
+		if isVersionWalkExcluded(rel, entry.Name(), f.extraExcludedRel, entry.IsDir()) {
 			continue
 		}
 		filtered = append(filtered, entry)
@@ -128,7 +137,7 @@ func initializeStateRepository(workspace, repository string) (*git.Repository, e
 			_ = os.RemoveAll(temp)
 		}
 	}()
-	if _, err := git.Init(detachedRepositoryStorage(temp), newVersionWorktreeFS(workspace)); err != nil {
+	if _, err := git.Init(detachedRepositoryStorage(temp), newVersionWorktreeFS(workspace, nestedVersionRepoExcludedRel(workspace, repository))); err != nil {
 		return nil, err
 	}
 	if err := os.Rename(temp, repository); err != nil {
@@ -171,7 +180,7 @@ func MigrateLegacyRepository(workspace, repository string) (bool, error) {
 			_ = os.RemoveAll(temp)
 		}
 	}()
-	destination, err := git.Init(detachedRepositoryStorage(temp), newVersionWorktreeFS(workspace))
+	destination, err := git.Init(detachedRepositoryStorage(temp), newVersionWorktreeFS(workspace, nestedVersionRepoExcludedRel(workspace, repository)))
 	if err != nil {
 		return false, err
 	}
@@ -432,18 +441,6 @@ func (s *Service) readCommitFile(id, path string) ([]byte, error) {
 		return nil, err
 	}
 	return readCommitObjectFile(commit, path)
-}
-
-func (s *Service) restoreCommitToWorkspace(id string) error {
-	target, err := s.commitFiles(id)
-	if err != nil {
-		return err
-	}
-	files, err := s.collectVisibleFiles()
-	if err != nil {
-		return err
-	}
-	return s.restoreCommitToWorkspaceWithSnapshots(id, target, files)
 }
 
 func (s *Service) restoreCommitToWorkspaceWithSnapshots(id string, target map[string]versionFileData, files []versionFileData) error {

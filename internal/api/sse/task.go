@@ -313,7 +313,7 @@ func markReplayedGameTurn(event novaApp.AgentEvent) novaApp.AgentEvent {
 // message and copies and re-normalizes that message for every frame, so it
 // must not grow with the length of the run. Past the budget the stream hands
 // the client back to canonical history as soon as the encoder is anchorable,
-// which only an open tool call or a segment without offsets postpones.
+// which only an open tool call or an open text/reasoning segment postpones.
 const uiLiveMessageBudgetBytes = 1 << 20
 
 var errUIStreamReanchor = errors.New("UI stream reached its live message budget")

@@ -197,18 +197,6 @@ func normalizeRestorePaths(workspace string, paths []string) (string, []string, 
 	return VersionRestoreScopePaths, normalized, nil
 }
 
-func (s *Service) restoreChanges(version VersionEntry, scope string, paths []string) ([]VersionRestoreChange, error) {
-	currentFiles, err := s.collectVisibleFiles()
-	if err != nil {
-		return nil, err
-	}
-	target, err := s.commitFiles(version.ID)
-	if err != nil {
-		return nil, err
-	}
-	return restoreChangesFromSnapshots(currentFiles, target, scope, paths), nil
-}
-
 func restoreChangesFromSnapshots(currentFiles []versionFileData, target map[string]versionFileData, scope string, paths []string) []VersionRestoreChange {
 	current := make(map[string]versionFileData, len(currentFiles))
 	for _, file := range currentFiles {
@@ -269,14 +257,6 @@ func restoreChangesFromSnapshots(currentFiles []versionFileData, target map[stri
 		})
 	}
 	return changes
-}
-
-func (s *Service) restorePathsFromCommit(id string, paths []string) error {
-	target, err := s.commitFiles(id)
-	if err != nil {
-		return err
-	}
-	return s.restorePathsFromCommitWithTarget(id, paths, target)
 }
 
 func (s *Service) restorePathsFromCommitWithTarget(id string, paths []string, target map[string]versionFileData) error {
@@ -472,14 +452,6 @@ func atomicWriteRestoreFile(root *os.Root, rel string, data []byte, mode os.File
 	return nil
 }
 
-func (s *Service) removeVisibleFilesAbsentFromCommit(id string) error {
-	target, err := s.commitFiles(id)
-	if err != nil {
-		return err
-	}
-	return s.removeVisibleFilesAbsentFromTarget(target)
-}
-
 func (s *Service) removeVisibleFilesAbsentFromTarget(target map[string]versionFileData) error {
 	err := walkVersionFiles(context.Background(), s.workspace, s.workspace, s.nestedExcludedRel(), func(path, rel string, _ os.FileInfo) error {
 		if assetstore.IsRetained(rel) {
@@ -596,6 +568,7 @@ func restoreProtectedDirMoves(moves []protectedDirMove) error {
 }
 
 func (s *Service) removeEmptyVisibleDirs() error {
+	extraExcludedRel := s.nestedExcludedRel()
 	dirs := []string{}
 	err := filepath.WalkDir(s.workspace, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -611,7 +584,7 @@ func (s *Service) removeEmptyVisibleDirs() error {
 		if err != nil {
 			return nil
 		}
-		if isVersionExcludedRelPath(filepath.ToSlash(rel)) {
+		if isVersionWalkExcluded(filepath.ToSlash(rel), entry.Name(), extraExcludedRel, true) {
 			return filepath.SkipDir
 		}
 		dirs = append(dirs, path)

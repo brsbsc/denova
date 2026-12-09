@@ -319,3 +319,64 @@ func TestMaybeCreateTimedDoesNotPolluteWorkspaceBeforeForWorkspaceAt(t *testing.
 		t.Fatalf("ForWorkspaceAt failed after MaybeCreateTimed: %v", err)
 	}
 }
+
+func TestRestorePreservesIgnoredDependencyDirsAndNestedRepoEmptyDirs(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	repoDir := filepath.Join(workspace, "store", "versions", "repository")
+	if err := os.MkdirAll(filepath.Join(workspace, "chapters"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "chapters", "ch01.md"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewService(workspace, repoDir)
+	t.Cleanup(service.Close)
+	v1, err := service.Create("v1", VersionSourceManual, DefaultAutoSettings())
+	if err != nil || v1.Version == nil {
+		t.Fatalf("create v1: %v", err)
+	}
+
+	ignoredEmptyDir := filepath.Join(workspace, "node_modules", "some-pkg", "empty_dir")
+	if err := os.MkdirAll(ignoredEmptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ignoredFile := filepath.Join(workspace, "node_modules", "some-pkg", "index.js")
+	if err := os.WriteFile(ignoredFile, []byte("module.exports = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	extraDir := filepath.Join(workspace, "chapters", "extra_vol")
+	if err := os.MkdirAll(extraDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extraDir, "ch02.md"), []byte("extra"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nestedRepoTagsDir := filepath.Join(repoDir, "refs", "tags")
+	if err := os.MkdirAll(nestedRepoTagsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.Restore(v1.Version.ID, DefaultAutoSettings()); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+	if _, err := os.Stat(extraDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected extra_vol dir to be removed after restore, stat err=%v", err)
+	}
+	if _, err := os.Stat(ignoredEmptyDir); err != nil {
+		t.Fatalf("expected ignored dependency empty dir to survive restore: %v", err)
+	}
+	if _, err := os.Stat(ignoredFile); err != nil {
+		t.Fatalf("expected ignored dependency file to survive restore: %v", err)
+	}
+	if _, err := os.Stat(nestedRepoTagsDir); err != nil {
+		t.Fatalf("expected nested repo empty dir refs/tags to survive restore: %v", err)
+	}
+	status, err := service.Status(context.Background(), DefaultAutoSettings())
+	if err != nil {
+		t.Fatalf("Status after restore failed: %v", err)
+	}
+	if !status.Clean || !status.HasVersions || status.Latest == nil || status.Latest.ID != v1.Version.ID {
+		t.Fatalf("expected clean status at v1 after restore, got clean=%t hasVersions=%t latest=%#v changes=%#v", status.Clean, status.HasVersions, status.Latest, status.Changes)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"time"
 
-	agentrun "denova/internal/agents/run"
 	novaApp "denova/internal/app"
 	apptask "denova/internal/app/task"
 )
@@ -17,8 +16,7 @@ import (
 const taskEventCoalesceWindow = 80 * time.Millisecond
 
 // Bound a single live coalesced delta frame so a fast burst cannot perform
-// megabyte-scale string copies or overshoot the 1 MiB UI live-message budget
-// before HandleLive gets a chance to re-anchor mid-segment.
+// megabyte-scale string copies or emit oversized SSE frames.
 const taskEventCoalesceMaxBytes = 64 * 1024
 
 func coalesceTaskEvents(events []apptask.Event) []apptask.Event {
@@ -54,18 +52,10 @@ func mergeTaskEvents(left, right apptask.Event) (apptask.Event, bool) {
 	if !leftOK || !rightOK {
 		return apptask.Event{}, false
 	}
-	// A later delta of the same segment only starts further in; the merged
-	// frame keeps the position of its first character.
-	offset, hasOffset := leftData[agentrun.DisplaySegmentOffsetKey]
-	delete(leftData, agentrun.DisplaySegmentOffsetKey)
-	delete(rightData, agentrun.DisplaySegmentOffsetKey)
 	delete(leftData, field)
 	delete(rightData, field)
 	if !reflect.DeepEqual(leftData, rightData) {
 		return apptask.Event{}, false
-	}
-	if hasOffset {
-		leftData[agentrun.DisplaySegmentOffsetKey] = offset
 	}
 	leftData[field] = leftText + rightText
 	return apptask.Event{

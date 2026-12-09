@@ -27,10 +27,6 @@ type StreamEncoder struct {
 	textSeq       int
 	reasonIDs     map[string]string
 	reasonSeq     int
-	// Where each open part starts inside its display segment, or
-	// unknownSegmentOffset when the event stream did not say.
-	textStarts   map[string]int
-	reasonStarts map[string]int
 	toolSeq       int
 	toolInputs    map[string]*strings.Builder
 	startedTool   map[string]string
@@ -43,8 +39,6 @@ func NewStreamEncoder(w io.Writer, requestID string) *StreamEncoder {
 		requestID:     strings.TrimSpace(requestID),
 		textIDs:       make(map[string]string),
 		reasonIDs:     make(map[string]string),
-		textStarts:    make(map[string]int),
-		reasonStarts:  make(map[string]int),
 		toolInputs:    make(map[string]*strings.Builder),
 		startedTool:   make(map[string]string),
 		availableTool: make(map[string]bool),
@@ -86,12 +80,12 @@ func (e *StreamEncoder) WriteEvent(ev appsvc.AgentEvent) error {
 		if err := e.closeReasoning(contentSource); err != nil {
 			return err
 		}
-		return e.writeTextDelta(readString(data, "content"), meta, readString(data, "display_segment_id"), contentSource, segmentOffset(data))
+		return e.writeTextDelta(readString(data, "content"), meta, readString(data, "display_segment_id"), contentSource)
 	case "thinking":
 		if err := e.closeText(contentSource); err != nil {
 			return err
 		}
-		return e.writeReasoningDelta(readString(data, "content"), meta, readString(data, "display_segment_id"), contentSource, segmentOffset(data))
+		return e.writeReasoningDelta(readString(data, "content"), meta, readString(data, "display_segment_id"), contentSource)
 	case "tool_call":
 		return e.writeToolCall(data, meta)
 	case "tool_args_delta":
@@ -166,6 +160,20 @@ func (e *StreamEncoder) WriteEvent(ev appsvc.AgentEvent) error {
 		// copy an increasingly large message on every subsequent delta.
 		data["event"] = ev.Type
 		return e.writeData(DataTypeActivity, eventID(data, ev.Type), data)
+	case "model_retry":
+		if readString(data, "output_state") != "complete" {
+			if err := e.closeOpenContentFor(contentSource); err != nil {
+				return err
+			}
+		}
+		for _, id := range readStringList(data["discard_ids"]) {
+			delete(e.toolInputs, id)
+			delete(e.startedTool, id)
+			delete(e.availableTool, id)
+		}
+		payload := cloneMap(data)
+		payload["event"] = ev.Type
+		return e.writeData(DataTypeActivity, eventID(data, ev.Type), payload)
 	default:
 		payload := cloneMap(data)
 		payload["event"] = ev.Type
@@ -195,21 +203,10 @@ func (e *StreamEncoder) Finish(reason string) error {
 
 // Anchorable reports whether a client could replace everything this stream
 // has rendered with canonical history and continue from the next event without
-// losing output. An open content part is fine when its segment offsets are
-// known: history holds the prefix and the resumed part says where it starts.
-// An open tool call is not, because its input would have to be replayed.
+// losing output. Open tool calls and open text/reasoning segments postpone
+// re-anchoring until they reach a durable boundary.
 func (e *StreamEncoder) Anchorable() bool {
-	if e.finished || len(e.startedTool) != 0 {
-		return false
-	}
-	for _, starts := range []map[string]int{e.textStarts, e.reasonStarts} {
-		for _, start := range starts {
-			if start == unknownSegmentOffset {
-				return false
-			}
-		}
-	}
-	return true
+	return !e.finished && len(e.startedTool) == 0 && len(e.textIDs) == 0 && len(e.reasonIDs) == 0
 }
 
 func (e *StreamEncoder) ensureStarted(ev appsvc.AgentEvent) error {
@@ -228,7 +225,7 @@ func (e *StreamEncoder) ensureStarted(ev appsvc.AgentEvent) error {
 	return e.writeChunk(start)
 }
 
-func (e *StreamEncoder) writeTextDelta(delta string, providerMetadata map[string]any, segmentID, source string, offset int) error {
+func (e *StreamEncoder) writeTextDelta(delta string, providerMetadata map[string]any, segmentID, source string) error {
 	if delta == "" {
 		return nil
 	}
@@ -244,8 +241,6 @@ func (e *StreamEncoder) writeTextDelta(delta string, providerMetadata map[string
 			e.textSeq++
 			e.textIDs[source] = fmt.Sprintf("text-%d", e.textSeq)
 		}
-		e.textStarts[source] = offset
-		providerMetadata = withSegmentStart(providerMetadata, offset)
 		start := map[string]any{"type": "text-start", "id": e.textIDs[source]}
 		if len(providerMetadata) > 0 {
 			start["providerMetadata"] = providerMetadata
@@ -254,7 +249,6 @@ func (e *StreamEncoder) writeTextDelta(delta string, providerMetadata map[string
 			return err
 		}
 	}
-	providerMetadata = withSegmentStart(providerMetadata, e.textStarts[source])
 	chunk := map[string]any{"type": "text-delta", "id": e.textIDs[source], "delta": delta}
 	if len(providerMetadata) > 0 {
 		chunk["providerMetadata"] = providerMetadata
@@ -262,7 +256,7 @@ func (e *StreamEncoder) writeTextDelta(delta string, providerMetadata map[string
 	return e.writeChunk(chunk)
 }
 
-func (e *StreamEncoder) writeReasoningDelta(delta string, providerMetadata map[string]any, segmentID, source string, offset int) error {
+func (e *StreamEncoder) writeReasoningDelta(delta string, providerMetadata map[string]any, segmentID, source string) error {
 	if delta == "" {
 		return nil
 	}
@@ -278,8 +272,6 @@ func (e *StreamEncoder) writeReasoningDelta(delta string, providerMetadata map[s
 			e.reasonSeq++
 			e.reasonIDs[source] = fmt.Sprintf("reasoning-%d", e.reasonSeq)
 		}
-		e.reasonStarts[source] = offset
-		providerMetadata = withSegmentStart(providerMetadata, offset)
 		start := map[string]any{"type": "reasoning-start", "id": e.reasonIDs[source]}
 		if len(providerMetadata) > 0 {
 			start["providerMetadata"] = providerMetadata
@@ -288,7 +280,6 @@ func (e *StreamEncoder) writeReasoningDelta(delta string, providerMetadata map[s
 			return err
 		}
 	}
-	providerMetadata = withSegmentStart(providerMetadata, e.reasonStarts[source])
 	chunk := map[string]any{"type": "reasoning-delta", "id": e.reasonIDs[source], "delta": delta}
 	if len(providerMetadata) > 0 {
 		chunk["providerMetadata"] = providerMetadata
@@ -323,7 +314,6 @@ func (e *StreamEncoder) closeText(source string) error {
 		return nil
 	}
 	delete(e.textIDs, source)
-	delete(e.textStarts, source)
 	return e.writeChunk(map[string]any{"type": "text-end", "id": id})
 }
 
@@ -333,42 +323,7 @@ func (e *StreamEncoder) closeReasoning(source string) error {
 		return nil
 	}
 	delete(e.reasonIDs, source)
-	delete(e.reasonStarts, source)
 	return e.writeChunk(map[string]any{"type": "reasoning-end", "id": id})
-}
-
-const unknownSegmentOffset = -1
-
-// segmentOffset reads where a delta starts inside its display segment.
-func segmentOffset(data map[string]any) int {
-	switch value := data[agentrun.DisplaySegmentOffsetKey].(type) {
-	case int:
-		return value
-	case int64:
-		return int(value)
-	case float64:
-		return int(value)
-	default:
-		return unknownSegmentOffset
-	}
-}
-
-// withSegmentStart tells the client that a part does not hold the beginning of
-// its segment. Every chunk of the part repeats the same start because the AI
-// SDK keeps the provider metadata of the latest chunk. The delta chunk that
-// follows a start chunk receives the already marked metadata unchanged.
-func withSegmentStart(providerMetadata map[string]any, start int) map[string]any {
-	if start <= 0 {
-		return providerMetadata
-	}
-	agent := map[string]any{}
-	if current, ok := providerMetadata["agent"].(map[string]any); ok {
-		for key, value := range current {
-			agent[key] = value
-		}
-	}
-	agent[agentrun.DisplaySegmentOffsetKey] = start
-	return map[string]any{"agent": agent}
 }
 
 func sortedContentSources(streams map[string]string) []string {
@@ -720,6 +675,31 @@ func readString(data map[string]any, key string) string {
 		return fmt.Sprintf("%.0f", v)
 	default:
 		return fmt.Sprint(v)
+	}
+}
+
+func readStringList(value any) []string {
+	switch items := value.(type) {
+	case []string:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, raw := range items {
+			if item, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		return out
+	default:
+		return nil
 	}
 }
 

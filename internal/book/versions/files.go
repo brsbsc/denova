@@ -67,11 +67,18 @@ func (s *Service) collectWorkspaceSnapshotCtx(ctx context.Context, store gitstor
 }
 
 func (s *Service) nestedExcludedRel() string {
-	if s == nil || strings.TrimSpace(s.workspace) == "" || strings.TrimSpace(s.repository) == "" {
+	if s == nil {
 		return ""
 	}
-	ws := resolveExistingPath(s.workspace)
-	target := resolveExistingPath(s.repository)
+	return nestedVersionRepoExcludedRel(s.workspace, s.repository)
+}
+
+func nestedVersionRepoExcludedRel(workspace, repository string) string {
+	if strings.TrimSpace(workspace) == "" || strings.TrimSpace(repository) == "" {
+		return ""
+	}
+	ws := resolveExistingPath(workspace)
+	target := resolveExistingPath(repository)
 	if filepath.Base(filepath.Dir(target)) == "versions" {
 		target = filepath.Dir(target)
 	}
@@ -188,6 +195,12 @@ func collectVersionFilesWithCache(ctx context.Context, root, base string, store 
 	return workspaceSnapshot{files: files, byPath: byPath, totalBytes: totalBytes}, nil
 }
 
+func isVersionWalkExcluded(slashRel, baseName, extraExcludedRel string, isDir bool) bool {
+	return isVersionExcludedRelPath(slashRel) ||
+		(extraExcludedRel != "" && (slashRel == extraExcludedRel || strings.HasPrefix(slashRel, extraExcludedRel+"/"))) ||
+		(isDir && defaultIgnoredDirs[baseName])
+}
+
 // walkVersionFiles keeps status, snapshots, and restoration on one visibility
 // rule. It honors .gitignore patterns, skips common build/dependency dirs and
 // Denova internals, and never follows symbolic links.
@@ -212,9 +225,7 @@ func walkVersionFiles(ctx context.Context, root, base, extraExcludedRel string, 
 		}
 		rel = filepath.ToSlash(rel)
 		isDir := entry.IsDir()
-		excluded := isVersionExcludedRelPath(rel) ||
-			(extraExcludedRel != "" && (rel == extraExcludedRel || strings.HasPrefix(rel, extraExcludedRel+"/"))) ||
-			(isDir && defaultIgnoredDirs[entry.Name()])
+		excluded := isVersionWalkExcluded(rel, entry.Name(), extraExcludedRel, isDir)
 		if excluded {
 			if isDir {
 				return filepath.SkipDir
