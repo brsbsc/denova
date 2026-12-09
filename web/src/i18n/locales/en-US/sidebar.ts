@@ -15,7 +15,6 @@ const sidebar = {
   'sidebar.move': 'Move',
   'sidebar.delete': 'Delete',
   'sidebar.moreActions': 'More actions',
-  'sidebar.special.ideas': 'Ideas',
   'sidebar.filePath': 'File Path',
   'sidebar.dirPath': 'Folder Path',
   'sidebar.newName': 'New Name',
@@ -31,11 +30,9 @@ const sidebar = {
   'sidebar.confirmDeleteMany': 'Delete the selected {{count}} item(s). Denova saves a version first, so you can restore them from version history.',
   'sidebar.confirmDeleteOnePermanent': 'Delete {{path}} permanently. This cannot be undone.',
   'sidebar.confirmDeleteManyPermanent': 'Permanently delete the selected {{count}} item(s). This cannot be undone.',
+  'sidebar.openInReference': 'Open in Reference Pane',
   'sidebar.referenceToChat': 'Reference in Chat',
   'sidebar.revealInProjectFiles': 'Reveal in Project Files',
-  'sidebar.copySelected': 'Copy {{count}} Selected',
-  'sidebar.moveSelected': 'Move {{count}} Selected',
-  'sidebar.deleteSelected': 'Delete {{count}} Selected',
 } as const
 
 export default sidebar

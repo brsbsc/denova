@@ -8,6 +8,7 @@ import (
 
 	agentmodel "github.com/alfredxw/denova/agent/model"
 	"github.com/alfredxw/denova/agent/model/providers"
+	"github.com/alfredxw/denova/agent/model/providers/protocols/internal/openaiclient"
 	"github.com/alfredxw/denova/agent/model/providers/protocols/internal/protocolutil"
 	agentstream "github.com/alfredxw/denova/agent/model/stream"
 	agentschema "github.com/alfredxw/denova/agent/schema"
@@ -24,7 +25,7 @@ func (model *ChatModel) Generate(ctx context.Context, input []*agentschema.Messa
 	requestOptions = append(requestOptions, option.WithResponseInto(&rawResponse))
 	response, err := model.client.Responses.New(ctx, params, requestOptions...)
 	if err != nil {
-		return nil, protocolutil.ModelCallError(ctx, err, adaptAPIError)
+		return nil, protocolutil.ModelCallError(ctx, err, openaiclient.AdaptAPIError)
 	}
 	if err := responseFailure(response, rawResponse); err != nil {
 		return nil, err
@@ -47,7 +48,7 @@ func (model *ChatModel) Stream(ctx context.Context, input []*agentschema.Message
 	providerStream := model.client.Responses.NewStreaming(ctx, params, requestOptions...)
 	if err := providerStream.Err(); err != nil {
 		_ = providerStream.Close()
-		return nil, protocolutil.ModelCallError(ctx, err, adaptAPIError)
+		return nil, protocolutil.ModelCallError(ctx, err, openaiclient.AdaptAPIError)
 	}
 
 	reader, writer := agentstream.Pipe[*agentschema.Message](1)
@@ -72,12 +73,12 @@ func (model *ChatModel) Stream(ctx context.Context, input []*agentschema.Message
 			}
 		}
 		if err := providerStream.Err(); err != nil {
-			writer.Send(nil, protocolutil.ModelCallError(ctx, err, adaptAPIError))
+			writer.Send(nil, protocolutil.ModelCallError(ctx, err, openaiclient.AdaptAPIError))
 			return
 		}
 		if !state.completed {
 			writer.Send(nil, &providers.APIError{
-				RequestID: responseRequestID(rawResponse),
+				RequestID: openaiclient.ResponseRequestID(rawResponse),
 				Kind:      "server_error",
 				InStream:  true,
 				Message:   "openai responses stream ended before terminal response event",

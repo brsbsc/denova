@@ -50,6 +50,7 @@ docker/.env
 !docs/desktop-distribution.md
 !docs/speech.md
 !docs/analytics.md
+!docs/website.md
 .worktrees/
 .pnpm-store/
 .DS_Store

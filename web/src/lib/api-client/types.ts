@@ -141,6 +141,7 @@ export interface TokenUsageChatMessage extends ChatMessageBase {
   role: 'token_usage'
   prompt_tokens?: number
   cached_prompt_tokens?: number
+  cache_write_prompt_tokens?: number
   uncached_prompt_tokens?: number
   cache_hit_rate?: number
   completion_tokens?: number
@@ -350,6 +351,7 @@ export interface TokenUsageCall {
   after_tools?: string[]
   prompt_tokens?: number
   cached_prompt_tokens?: number
+  cache_write_prompt_tokens?: number
   uncached_prompt_tokens?: number
   cache_hit_rate?: number
   completion_tokens?: number
@@ -553,6 +555,44 @@ export interface StructurePreview {
   files_after: number
 }
 
+export type ManuscriptItemKind = 'chapter' | 'section'
+export type InsertPosition = 'before' | 'after' | 'append'
+export type ChapterNumberingMode = 'auto' | 'continuous' | 'per_volume'
+
+export interface ManuscriptPathRename {
+  from: string
+  to: string
+  from_title: string
+  to_title: string
+  directory?: boolean
+  heading_updated?: boolean
+}
+
+export interface ManuscriptInsertInput {
+  kind: ManuscriptItemKind
+  title: string
+  parent_path?: string
+  anchor_path?: string
+  position: InsertPosition
+}
+
+export interface ManuscriptMutationResult {
+  project_id?: string
+  created_path?: string
+  deleted_path?: string
+  renames: ManuscriptPathRename[]
+  backup_id?: string
+}
+
+export interface ManuscriptRenumberPreview {
+  project_id?: string
+  structure: ChapterStructure
+  mode: Exclude<ChapterNumberingMode, 'auto'>
+  revision: string
+  renames: ManuscriptPathRename[]
+  backup_id?: string
+}
+
 export interface ChapterSummary {
   ancestors?: ManuscriptNode[]
   path: string
@@ -727,11 +767,18 @@ export interface BookMeta {
   updated_at: string
 }
 
-type VersionSource = 'manual' | 'timer' | 'agent' | 'rollback_backup'
+type VersionSource = 'manual' | 'timer' | 'agent' | 'rollback_backup' | 'turn'
 
 export interface VersionChange {
   path: string
   status: 'added' | 'modified' | 'deleted' | string
+}
+
+export interface SnapshotFileStat {
+  path: string
+  status: 'added' | 'modified' | 'deleted'
+  additions: number
+  deletions: number
 }
 
 export interface VersionEntry {
@@ -742,6 +789,12 @@ export interface VersionEntry {
   file_count: number
   total_bytes: number
   changed_paths: string[]
+  session_id?: string
+  run_id?: string
+  base_id?: string
+  dismissed?: boolean
+  agent_touched_paths?: string[]
+  files?: SnapshotFileStat[]
 }
 
 interface VersionAutoInfo {
@@ -808,6 +861,8 @@ export interface VersionDiff {
   path?: string
   original?: string
   modified?: string
+  before_sha256?: string
+  after_sha256?: string
   text: boolean
   binary: boolean
   missing_in_original?: boolean
@@ -819,13 +874,17 @@ export interface VersionFileDiff {
   status: VersionChange['status']
   original?: string
   modified?: string
+  before_sha256?: string
+  after_sha256?: string
+  additions?: number
+  deletions?: number
   text: boolean
   binary: boolean
   missing_in_original?: boolean
   missing_in_modified?: boolean
 }
 
-export type VersionDiffComparison = 'workspace' | 'parent'
+export type VersionDiffComparison = 'workspace' | 'parent' | 'range'
 
 export interface LoreCategory {
   id: string
@@ -992,29 +1051,12 @@ export interface LoreItemImageGenerateRequest {
 
 export type SkillScope = 'builtin' | 'user' | 'workspace' | 'shared'
 
-export interface SkillRemoteState {
-  source: { url: string; ref?: string; subdir?: string }
-  source_path: string
-  digest: string
-  auto_update: boolean
-  checked_at: string
-  update_available: boolean
-  status?: 'current' | 'available' | 'modified' | 'updated' | 'error'
-}
-
 export interface SkillPreferenceChange {
   scope?: SkillScope
   name?: string
   enabled?: boolean
   shared_enabled?: boolean
   auto_update?: boolean
-}
-
-export interface SkillUpdateResult {
-  scope: SkillScope
-  name: string
-  remote?: SkillRemoteState
-  error_key?: string
 }
 
 export interface SkillScopeInfo {
@@ -1036,7 +1078,6 @@ export interface SkillSummary {
   editable: boolean
   active: boolean
   enabled?: boolean
-  remote?: SkillRemoteState
   updated_at?: string
 }
 
@@ -1070,19 +1111,6 @@ export interface SkillFileDocument {
   file: SkillFile
   content: string
   revision: string
-}
-
-export interface SkillInstallCandidate {
-  id: string
-  name?: string
-  description?: string
-  source_path: string
-  conflict: boolean
-  invalid_reason?: string
-}
-
-export interface SkillInstallPreview {
-  candidates: SkillInstallCandidate[]
 }
 
 export interface SkillInstallResult {

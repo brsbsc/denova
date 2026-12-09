@@ -2,12 +2,11 @@ package openaichatcompletions
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	agentmodel "github.com/alfredxw/denova/agent/model"
 	"github.com/alfredxw/denova/agent/model/providers"
-	"github.com/alfredxw/denova/agent/model/providers/protocols/internal/protocolutil"
+	"github.com/alfredxw/denova/agent/model/providers/protocols/internal/openaiclient"
 	agentschema "github.com/alfredxw/denova/agent/schema"
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -22,7 +21,7 @@ func (model *ChatModel) request(input []*agentschema.Message, stream bool, opts 
 	common := agentmodel.GetCommonOptions(model.options, opts...)
 	tools := common.Tools
 	if common.ToolChoice != nil && len(common.AllowedToolNames) != 0 {
-		tools = protocolutil.FilterTools(tools, common.AllowedToolNames)
+		tools = openaiclient.FilterTools(tools, common.AllowedToolNames)
 	}
 	requestTools, err := requestTools(tools)
 	if err != nil {
@@ -261,23 +260,7 @@ func (model *ChatModel) requestOptions(sessionKey string) []option.RequestOption
 	if format := chatResponseFormat(model.config.OutputFormat); format != nil {
 		result = append(result, option.WithJSONSet("response_format", format))
 	}
-	keys := make([]string, 0, len(extraFields))
-	for key := range extraFields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		result = append(result, option.WithJSONSet(protocolutil.EscapeJSONPathKey(key), extraFields[key]))
-	}
-	if mapping := model.config.SessionKeyMapping; mapping != nil && sessionKey != "" {
-		switch mapping.Location {
-		case providers.SessionKeyLocationHeader:
-			result = append(result, option.WithHeader(mapping.Name, sessionKey))
-		case providers.SessionKeyLocationBody:
-			result = append(result, option.WithJSONSet(protocolutil.EscapeJSONPathKey(mapping.Name), sessionKey))
-		}
-	}
-	return result
+	return openaiclient.AppendExtraBodyOptions(result, extraFields, model.config.SessionKeyMapping, sessionKey)
 }
 
 func chatResponseFormat(format *providers.OutputFormat) any {

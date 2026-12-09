@@ -153,6 +153,17 @@ func (s *Store) SearchIndexMarkdown(options IndexOptions) (string, error) {
 	return renderLoreIndexMarkdown(entries, matchedTotal, libraryTotal, options), nil
 }
 
+// NameRosterMarkdown returns a compact, deterministic discovery roster.
+// It intentionally excludes briefs and bodies so callers can expose many
+// names without treating every lore item as active model context.
+func (s *Store) NameRosterMarkdown(maxBytes int, excludeResident bool) (string, error) {
+	return s.NameCatalogMarkdown(NameCatalogOptions{
+		MaxBytes:        maxBytes,
+		ExcludeResident: excludeResident,
+		OmitWhenEmpty:   true,
+	})
+}
+
 func (s *Store) ResidentContextMarkdown() (string, error) {
 	items, err := s.List()
 	if err != nil {

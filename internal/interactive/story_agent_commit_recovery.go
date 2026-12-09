@@ -70,8 +70,7 @@ func (s *Store) FindDomainTurnCommit(
 }
 
 // FindRecentDomainTurnCommit is the bounded runtime-recovery lookup. Only the
-// recent commit window can belong to an active operation; callers that
-// explicitly audit arbitrary historical commands use FindDomainTurnCommit.
+// recent commit window can belong to an active operation.
 func (s *Store) FindRecentDomainTurnCommit(
 	storyID string,
 	branchID string,

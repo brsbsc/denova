@@ -1,9 +1,7 @@
 package prompts
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"denova/config"
@@ -216,32 +214,6 @@ func workspaceForPrompt(cfg *config.Config, state *book.State) string {
 		return strings.TrimSpace(state.Workspace())
 	}
 	return ""
-}
-
-func (c SystemPromptComposition) LogAdmission(taskID, sessionID string) {
-	if c.isZero() {
-		return
-	}
-	if c.assemblyErr != nil {
-		slog.ErrorContext(context.Background(), fmt.Sprintf("[agent-prompt] system composition failed mode=%s workspace=%s task_id=%s session_id=%s err=%v", c.mode, c.workspace, strings.TrimSpace(taskID), strings.TrimSpace(sessionID), c.assemblyErr))
-		return
-	}
-	slog.InfoContext(context.Background(), fmt.Sprintf(
-		"[agent-prompt] system composition mode=%s workspace=%s task_id=%s session_id=%s bytes=%d sha=%s sources=%s",
-		c.mode, c.workspace, strings.TrimSpace(taskID), strings.TrimSpace(sessionID), c.injectedBytes, c.instructionHash, systemPromptManifestSummary(c.manifest),
-	))
-}
-
-func systemPromptManifestSummary(manifest []SystemPromptManifestEntry) string {
-	parts := make([]string, 0, len(manifest))
-	for _, entry := range manifest {
-		parts = append(parts, fmt.Sprintf(
-			"id=%q,source=%q,title=%q,bytes=%d/%d,sha=%s,included=%t,truncated=%t,rejected=%t,reason=%q",
-			entry.ID, entry.Source, entry.Title, entry.IncludedBytes, entry.OriginalBytes, shortSystemPromptSHA(entry.IncludedSHA),
-			entry.Included, entry.Truncated, entry.Rejected, entry.Reason,
-		))
-	}
-	return fmt.Sprintf("count=%d parts=[%s]", len(parts), strings.Join(parts, "; "))
 }
 
 func shortSystemPromptSHA(value string) string {

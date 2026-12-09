@@ -110,9 +110,9 @@ export interface TurnScrollRequest {
   requestId: number
 }
 
+const MESSAGE_LIST_INITIAL_END_INDEX = { index: 'LAST' as const, align: 'end' as const }
 const MESSAGE_LIST_OVERSCAN = { main: 520, reverse: 260 }
 const MESSAGE_LIST_INCREASE_VIEWPORT_BY = { top: 420, bottom: 900 }
-const MESSAGE_LIST_INITIAL_END_INDEX = { index: 'LAST', align: 'end' } as const
 const EMPTY_TIMELINE_ATTACHMENTS: AgentTimelineAttachment[] = []
 const EMPTY_CHAT_LIST_ITEMS: AgentChatListItem[] = []
 type MessageListVirtuosoProps = ComponentProps<typeof Virtuoso<AgentChatListItem, MessageListVirtuosoContext>> & {

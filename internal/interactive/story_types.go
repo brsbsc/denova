@@ -64,10 +64,11 @@ type AppendTurnWithStateRequest struct {
 	AgentCommandID   string                             `json:"agent_command_id,omitempty"`
 	AgentOperationID string                             `json:"agent_operation_id,omitempty"`
 	AgentCycle       int                                `json:"agent_cycle,omitempty"`
-	// ProviderContinuation is opaque model-visible state from the exact final
-	// assistant output. Story persistence retains it without exposing it in UI
-	// projections or interpreting provider-owned payloads.
-	ProviderContinuation map[string]any            `json:"-"`
+	// FinalAssistant carries a genuine non-tool assistant response produced at
+	// turn settlement (when the turn did not stop at a tool boundary). Story
+	// persistence appends it to ModelContextMessages and stores its continuation
+	// via model_context_provider_continuation.
+	FinalAssistant       *ModelContextMessage      `json:"-"`
 	DisplayEvents        []DisplayEvent            `json:"display_events,omitempty"`
 	ModelContextMessages []ModelContextMessage     `json:"model_context_messages,omitempty"`
 	Ops                  []interactivestate.Op     `json:"ops,omitempty"`
@@ -124,12 +125,6 @@ type AppendStateDeltaRequest struct {
 	BranchID string                `json:"branch_id"`
 	Ops      []interactivestate.Op `json:"ops"`
 	ActorOps []ActorStateOp        `json:"actor_ops,omitempty"`
-}
-
-type MarkStateFailedRequest struct {
-	ParentID string `json:"parent_id"`
-	BranchID string `json:"branch_id"`
-	Error    string `json:"error"`
 }
 
 type UpdateStoryRequest struct {
@@ -296,11 +291,8 @@ type TurnEvent struct {
 	AgentCommandID   string `json:"agent_command_id,omitempty"`
 	AgentOperationID string `json:"agent_operation_id,omitempty"`
 	AgentCycle       int    `json:"agent_cycle,omitempty"`
-	AgentCommitHash  string `json:"agent_commit_hash,omitempty"`
-	// ProviderContinuation is hydrated from a private side event for model
-	// history only. It is deliberately absent from public Game JSON.
-	ProviderContinuation map[string]any `json:"-"`
-	PlayerInputID        string         `json:"player_input_id,omitempty"`
+	AgentCommitHash string `json:"agent_commit_hash,omitempty"`
+	PlayerInputID   string `json:"player_input_id,omitempty"`
 	PlayerInputHash      string         `json:"player_input_hash,omitempty"`
 	// ConsumedPlayerInputIDs closes every reachable accepted input whose intent
 	// was visible to this successful cycle. PlayerInputID remains the exact
@@ -412,9 +404,10 @@ type TokenUsageEvent struct {
 	CreatedAt            string           `json:"created_at"`
 	RunID                string           `json:"run_id,omitempty"`
 	AgentKind            string           `json:"agent_kind,omitempty"`
-	PromptTokens         int              `json:"prompt_tokens,omitempty"`
-	CachedPromptTokens   int              `json:"cached_prompt_tokens,omitempty"`
-	UncachedPromptTokens int              `json:"uncached_prompt_tokens,omitempty"`
+	PromptTokens           int              `json:"prompt_tokens,omitempty"`
+	CachedPromptTokens     int              `json:"cached_prompt_tokens,omitempty"`
+	CacheWritePromptTokens int              `json:"cache_write_prompt_tokens,omitempty"`
+	UncachedPromptTokens   int              `json:"uncached_prompt_tokens,omitempty"`
 	CacheHitRate         float64          `json:"cache_hit_rate,omitempty"`
 	CompletionTokens     int              `json:"completion_tokens,omitempty"`
 	ReasoningTokens      int              `json:"reasoning_tokens,omitempty"`
@@ -430,9 +423,10 @@ type TokenUsageCall struct {
 	FinishReason         string   `json:"finish_reason,omitempty"`
 	RequestedTools       []string `json:"requested_tools,omitempty"`
 	AfterTools           []string `json:"after_tools,omitempty"`
-	PromptTokens         int      `json:"prompt_tokens,omitempty"`
-	CachedPromptTokens   int      `json:"cached_prompt_tokens,omitempty"`
-	UncachedPromptTokens int      `json:"uncached_prompt_tokens,omitempty"`
+	PromptTokens           int      `json:"prompt_tokens,omitempty"`
+	CachedPromptTokens     int      `json:"cached_prompt_tokens,omitempty"`
+	CacheWritePromptTokens int      `json:"cache_write_prompt_tokens,omitempty"`
+	UncachedPromptTokens   int      `json:"uncached_prompt_tokens,omitempty"`
 	CacheHitRate         float64  `json:"cache_hit_rate,omitempty"`
 	CompletionTokens     int      `json:"completion_tokens,omitempty"`
 	ReasoningTokens      int      `json:"reasoning_tokens,omitempty"`

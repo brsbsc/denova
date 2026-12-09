@@ -481,7 +481,7 @@ func (s *Service) removeVisibleFilesAbsentFromCommit(id string) error {
 }
 
 func (s *Service) removeVisibleFilesAbsentFromTarget(target map[string]versionFileData) error {
-	err := walkVersionFiles(context.Background(), s.workspace, s.workspace, func(path, rel string, _ os.FileInfo) error {
+	err := walkVersionFiles(context.Background(), s.workspace, s.workspace, s.nestedExcludedRel(), func(path, rel string, _ os.FileInfo) error {
 		if assetstore.IsRetained(rel) {
 			return nil
 		}

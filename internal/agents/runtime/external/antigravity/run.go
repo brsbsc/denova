@@ -240,7 +240,7 @@ func (c *Client) Run(ctx context.Context, input external.Input, host external.Ho
 			break
 		}
 		if !initialized && output.initialized {
-			close(bridge.ready)
+			bridge.markReady()
 			// Resume was requested but the CLI opened another conversation. Nothing
 			// has executed yet at the initialization frame, so this is the one safe
 			// point to declare the provider session lost and let the runtime rebuild

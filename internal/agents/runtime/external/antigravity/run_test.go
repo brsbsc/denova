@@ -90,24 +90,28 @@ func TestRunNativeNDJSONMCPAndResume(t *testing.T) {
 	if err != nil || state.Status != "ready" {
 		t.Fatalf("check: %#v %v", state, err)
 	}
-	input, host := fixtureInput(t), &testHost{}
-	first, err := client.Run(t.Context(), input, host)
+	input, host1 := fixtureInput(t), &testHost{}
+	first, err := client.Run(t.Context(), input, host1)
 	if err != nil || !first.Settled || first.Text != "Task completed." || first.SessionID != "conversation-1" {
 		t.Fatalf("first result: %#v %v", first, err)
 	}
-	if len(host.calls) != 1 || host.calls[0].Name != "record" || string(host.calls[0].Arguments) != `{"value":"fixture"}` || host.calls[0].ID == "" {
-		t.Fatalf("host calls: %#v", host.calls)
+	if len(host1.calls) != 1 || host1.calls[0].Name != "record" || string(host1.calls[0].Arguments) != `{"value":"fixture"}` || host1.calls[0].ID == "" {
+		t.Fatalf("host1 calls: %#v", host1.calls)
 	}
-	if len(host.events) != 2 || first.Usage.TotalTokens != 30 {
-		t.Fatalf("stream/usage: %#v %#v", host.events, first.Usage)
+	if len(host1.events) != 2 || first.Usage.TotalTokens != 30 {
+		t.Fatalf("stream/usage: %#v %#v", host1.events, first.Usage)
 	}
+	// A resumed turn must keep working when the CLI reconnects exclusively to
+	// Turn 1's snapshotted serverUrl and Authorization header, and route tool
+	// calls to the new turn's host rather than Turn 1's finished host.
+	host2 := &testHost{}
 	input.SessionID, input.CumulativeUsage = first.SessionID, first.CumulativeUsage
-	second, err := client.Run(t.Context(), input, host)
+	second, err := client.Run(t.Context(), input, host2)
 	if err != nil || !second.Settled || second.Usage.TotalTokens != 30 || second.CumulativeUsage.TotalTokens != 60 {
 		t.Fatalf("resumed result: %#v %v", second, err)
 	}
-	if len(host.calls) != 2 || host.calls[1].Name != "record" || string(host.calls[1].Arguments) != `{"value":"fixture"}` {
-		t.Fatalf("resumed host calls: %#v", host.calls)
+	if len(host1.calls) != 1 || len(host2.calls) != 1 || host2.calls[0].Name != "record" || string(host2.calls[0].Arguments) != `{"value":"fixture"}` {
+		t.Fatalf("resumed host calls: host1=%#v host2=%#v", host1.calls, host2.calls)
 	}
 }
 
@@ -393,6 +397,20 @@ func TestRunRejectsResumeUnderAnotherConversation(t *testing.T) {
 	}
 }
 
+// CLI 1.5.20+ exits with a quoted `conversation "<id>" not found` error when a
+// saved conversation was deleted externally; map it to ErrSessionUnavailable.
+func TestRunLostConversationMapsToSessionUnavailable(t *testing.T) {
+	input := fixtureInput(t)
+	first, err := fixtureClient(t, "tool").Run(t.Context(), input, &testHost{})
+	if err != nil || first.SessionID != "conversation-1" {
+		t.Fatalf("seed turn: %#v %v", first, err)
+	}
+	input.SessionID = first.SessionID
+	if _, err := fixtureClient(t, "resume-missing").Run(t.Context(), input, &testHost{}); !errors.Is(err, external.ErrSessionUnavailable) {
+		t.Fatalf("missing conversation error = %v, want ErrSessionUnavailable", err)
+	}
+}
+
 // A provider verdict is the product-visible failure. The teardown this adapter
 // triggers right after reading it is an expected side effect; appending its own
 // exit status is what turned a policy rejection into "signal: killed".
@@ -576,6 +594,9 @@ func TestAntigravityFixtureProcess(t *testing.T) {
 		}
 		os.Exit(0)
 	}
+	if mode == "must-not-spawn" {
+		panic("CLI must not be launched when the session bridge route is unavailable")
+	}
 	for key, expected := range map[string]string{"--input-format": "stream-json", "--output-format": "stream-json", "--print-timeout": "0", "--model": "gemini-fixture-high"} {
 		index := slices.Index(args, key)
 		if index < 0 || index+1 >= len(args) || args[index+1] != expected {
@@ -679,6 +700,9 @@ func TestAntigravityFixtureProcess(t *testing.T) {
 				panic("resume mismatch fixture needs a resumed attempt")
 			}
 			fmt.Println(`{"event":"init","conversation_id":"conversation-other","init":{"tools":["call_mcp_tool"],"permission_mode":"request-review"}}`)
+		} else if mode == "resume-missing" && slices.Contains(args, "--conversation") {
+			fmt.Println(`{"event":"result","result":{"conversation_id":"conversation-1","status":"ERROR","response":"","error":"conversation \"conversation-1\" not found"}}`)
+			os.Exit(1)
 		} else if mode == "unisolated" {
 			fmt.Println(`{"event":"init","conversation_id":"conversation-1","init":{"tools":["call_mcp_tool"],"permission_mode":"always-proceed"}}`)
 		} else if mode == "unsafe" {

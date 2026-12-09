@@ -6,10 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"denova/config"
-	workspacechange "denova/internal/workspace/change"
+	workspacefs "denova/internal/workspace/fs"
 
 	agentschema "github.com/alfredxw/denova/agent/schema"
 	agenttool "github.com/alfredxw/denova/agent/tool"
@@ -103,7 +102,7 @@ func filterWithManifest(manifest Manifest, args string, result agentschema.ToolR
 // bounded ledger copy must create one independently through ProjectAudit.
 func PrepareStructured(toolName string, descriptor agenttool.ToolDescriptor, args string, result agentschema.ToolResult) Filtered {
 	manifest := ManifestForDefinition(toolName, descriptor)
-	result.ModelContent = workspacechange.ToolReceiptForModel(manifest.Name, result.ModelContent)
+	result.ModelContent = workspacefs.ToolReceiptForModel(manifest.Name, result.ModelContent)
 	prepareToolResultProjectionMetadata(manifest, args, &result)
 	return Filtered{Result: result, Manifest: manifest}
 }
@@ -147,25 +146,6 @@ func LimitBytes(cfg *config.Config) int {
 
 func normalizeToolName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
-}
-
-func truncateUTF8Bytes(content string, limit int) (string, bool) {
-	if limit <= 0 || len(content) <= limit {
-		return content, false
-	}
-	const suffix = "\n[tool result truncated]"
-	bodyLimit := limit - len(suffix)
-	if bodyLimit <= 0 {
-		bodyLimit = limit
-		for bodyLimit > 0 && !utf8.RuneStart(content[bodyLimit]) {
-			bodyLimit--
-		}
-		return content[:bodyLimit], true
-	}
-	for bodyLimit > 0 && !utf8.RuneStart(content[bodyLimit]) {
-		bodyLimit--
-	}
-	return strings.TrimRight(content[:bodyLimit], "\n") + suffix, true
 }
 
 func toolIdempotencyKey(toolName, args string) string {

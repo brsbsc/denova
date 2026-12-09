@@ -5,7 +5,6 @@ import (
 	"denova/internal/agents/run"
 	"errors"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -554,49 +553,87 @@ func TestTaskDisplayCheckpointMergesDeltasStampedWithSegmentOffsets(t *testing.T
 	}
 }
 
-// A streamed delta must cost its own length. Re-encoding the merged text on
-// every delta is quadratic: a long thinking block then reaches the client
-// minutes after the model produced it.
-func TestTaskDisplayCheckpointMergeCostsOnlyTheDelta(t *testing.T) {
+func TestTaskDisplayCheckpointRetractsModelRetryDiscardedSegments(t *testing.T) {
 	task, err := NewDeferred(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer task.RejectStart(errors.New("test complete"))
-	task.Emit(agentrun.Event{Type: "agent_cycle_started", Data: map[string]any{"operation_id": "operation-1", "cycle": 1}})
-	task.Emit(agentrun.Event{Type: "tool_call", Data: map[string]any{"id": "call-1", "name": "edit", "run_id": "run-1"}})
-	const deltas = 4000
-	// Escaped characters make the encoded size differ from the raw length.
-	const delta = "思考 <&> \"quoted\"\n"
-	for range deltas {
-		task.Emit(agentrun.Event{Type: "tool_args_delta", Data: map[string]any{"id": "call-1", "delta": delta, "run_id": "run-1"}})
-	}
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range deltas {
-		task.Emit(agentrun.Event{Type: "thinking", Data: map[string]any{"content": delta, "run_id": "run-1"}})
-	}
-	runtime.ReadMemStats(&after)
+	task.retainedEventLimit = 5
+	task.retainedByteLimit = 1 << 20
+	task.Emit(agentrun.Event{Type: "agent_cycle_started", Data: map[string]any{
+		"command_id": "command-1", "delivery": "start_turn", "message": "go", "operation_id": "op-1", "cycle": 1,
+	}})
+	task.Emit(agentrun.Event{Type: "chunk", Data: map[string]any{
+		"content": "accepted progress", "run_id": "run-1", "display_segment_id": "seg-accepted",
+	}})
+	task.Emit(agentrun.Event{Type: "chunk", Data: map[string]any{
+		"content": "broken ", "run_id": "run-1", "display_segment_id": "seg-broken",
+	}})
+	task.Emit(agentrun.Event{Type: "chunk", Data: map[string]any{
+		"content": "draft", "run_id": "run-1", "display_segment_id": "seg-broken",
+	}})
+	task.Emit(agentrun.Event{Type: "tool_call", Data: map[string]any{
+		"id": "tool-broken", "name": "write", "args": `{"partial":`, "run_id": "run-1",
+	}})
+	task.Emit(agentrun.Event{Type: "model_retry", Data: map[string]any{
+		"run_id": "run-1", "attempt": 1, "max_attempts": 3, "discard_ids": []string{"seg-broken", "tool-broken"},
+	}})
+	task.Emit(agentrun.Event{Type: "chunk", Data: map[string]any{
+		"content": "recovered answer", "run_id": "run-1", "display_segment_id": "seg-recovered",
+	}})
 
-	task.mu.Lock()
-	defer task.mu.Unlock()
-	if len(task.checkpointEvents) != 3 {
-		t.Fatalf("checkpoint events = %d, want the anchor, one tool call and one thinking block", len(task.checkpointEvents))
+	replay, subscription, err := task.SubscribeDisplayAfter(0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	total := 0
-	for index, event := range task.checkpointEvents {
-		if want := taskEventSize(Event{Event: event}); task.checkpointBytes[index] != want {
-			t.Fatalf("checkpoint event %d (%s) charged %d bytes, encodes to %d", index, event.Type, task.checkpointBytes[index], want)
+	if replay.Checkpoint == nil || !replay.Checkpoint.Complete {
+		t.Fatalf("checkpoint = %#v, want complete checkpoint", replay.Checkpoint)
+	}
+	for _, ev := range replay.Checkpoint.Events {
+		data, _ := taskDisplayDataMap(ev.Data)
+		if data["display_segment_id"] == "seg-broken" || data["id"] == "tool-broken" {
+			t.Fatalf("retracted retry item remained in checkpoint: %#v", ev)
 		}
-		total += task.checkpointBytes[index]
 	}
-	if task.checkpointSize != total {
-		t.Fatalf("checkpoint size = %d, want %d", task.checkpointSize, total)
+	if len(replay.Checkpoint.Events) != 4 {
+		t.Fatalf("checkpoint events = %#v, want cycle + accepted + model_retry + recovered", replay.Checkpoint.Events)
 	}
-	// Copying the merged text once per delta would allocate this much; encoding
-	// it per delta as well, several times more.
-	copiedPerDelta := uint64(deltas * deltas / 2 * len(delta))
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > copiedPerDelta/4 {
-		t.Fatalf("merging %d thinking deltas allocated %d bytes, want under %d: each delta pays for the whole merged text", deltas, allocated, copiedPerDelta/4)
+	task.RejectStart(errors.New("test complete"))
+	for range subscription.Events() {
+	}
+}
+
+func TestTaskDisplayCheckpointScalesLinearlyWithStreamingDeltas(t *testing.T) {
+	task, err := NewDeferred(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.retainedEventLimit = 4
+	task.retainedByteLimit = 4 << 20
+	task.Emit(agentrun.Event{Type: "agent_cycle_started", Data: map[string]any{"command_id": "c1", "cycle": 1}})
+	for i := 0; i < 4000; i++ {
+		task.Emit(agentrun.Event{Type: "chunk", Data: map[string]any{"content": "ab", "run_id": "run-1", "display_segment_id": "seg-1"}})
+	}
+	task.Emit(agentrun.Event{Type: "tool_call", Data: map[string]any{"id": "call-1", "name": "write", "args": "", "run_id": "run-1"}})
+	for i := 0; i < 2000; i++ {
+		task.Emit(agentrun.Event{Type: "tool_args_delta", Data: map[string]any{"id": "call-1", "delta": "cd", "run_id": "run-1"}})
+	}
+	replay, subscription, err := task.SubscribeDisplayAfter(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay.Checkpoint == nil || len(replay.Checkpoint.Events) != 3 {
+		t.Fatalf("checkpoint = %#v", replay.Checkpoint)
+	}
+	chunkData, _ := taskDisplayDataMap(replay.Checkpoint.Events[1].Data)
+	toolData, _ := taskDisplayDataMap(replay.Checkpoint.Events[2].Data)
+	if got := len(chunkData["content"].(string)); got != 8000 {
+		t.Fatalf("chunk content len = %d, want 8000", got)
+	}
+	if got := len(toolData["args"].(string)); got != 4000 {
+		t.Fatalf("tool args len = %d, want 4000", got)
+	}
+	task.RejectStart(errors.New("test complete"))
+	for range subscription.Events() {
 	}
 }

@@ -4,7 +4,7 @@ import { EditorContent } from '@tiptap/react'
 
 import { EditorSearchBar } from './EditorSearchBar'
 import type { EditorSettings } from './EditorSettingsPanel'
-import { SelectionToolbar } from './SelectionToolbar'
+import { SelectionToolbar, type SelectionToolbarExtraAction } from './SelectionToolbar'
 
 interface EditorSurfaceProps {
   containerRef: RefObject<HTMLDivElement | null>
@@ -37,8 +37,12 @@ interface EditorSurfaceProps {
   }
   showSelectionToolbar: boolean
   selectionToolbarMode?: 'quote' | 'comment'
-  onSelectionAction: () => void
+  selectionLeadingAction?: SelectionToolbarExtraAction | null
+  onSelectionAction?: () => void
+  selectionSecondaryAction?: SelectionToolbarExtraAction | null
   reviewAnnotations?: ReactNode
+  loreLensOverlay?: ReactNode
+  inlineEditOverlay?: ReactNode
 }
 
 /** Pure presentation surface; WritingDocumentEditor owns synchronization and persistence. */
@@ -51,8 +55,12 @@ export function EditorSurface({
   search,
   showSelectionToolbar,
   selectionToolbarMode = 'quote',
+  selectionLeadingAction,
   onSelectionAction,
+  selectionSecondaryAction,
   reviewAnnotations,
+  loreLensOverlay,
+  inlineEditOverlay,
 }: EditorSurfaceProps) {
   return (
     <div
@@ -91,8 +99,16 @@ export function EditorSurface({
         className={`editor-content editor-theme-${settings.theme}`}
       />
       {reviewAnnotations}
+      {loreLensOverlay}
+      {inlineEditOverlay}
       {editor && showSelectionToolbar && (
-        <SelectionToolbar editor={editor} mode={selectionToolbarMode} onAction={onSelectionAction} />
+        <SelectionToolbar
+          editor={editor}
+          mode={selectionToolbarMode}
+          leadingAction={selectionLeadingAction}
+          onAction={onSelectionAction}
+          secondaryAction={selectionSecondaryAction}
+        />
       )}
     </div>
   )

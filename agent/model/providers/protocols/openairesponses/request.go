@@ -8,7 +8,7 @@ import (
 
 	agentmodel "github.com/alfredxw/denova/agent/model"
 	"github.com/alfredxw/denova/agent/model/providers"
-	"github.com/alfredxw/denova/agent/model/providers/protocols/internal/protocolutil"
+	"github.com/alfredxw/denova/agent/model/providers/protocols/internal/openaiclient"
 	agentschema "github.com/alfredxw/denova/agent/schema"
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -25,7 +25,7 @@ func (model *ChatModel) request(input []*agentschema.Message, opts ...agentmodel
 	common := agentmodel.GetCommonOptions(model.options, opts...)
 	tools := common.Tools
 	if common.ToolChoice != nil && len(common.AllowedToolNames) != 0 {
-		tools = protocolutil.FilterTools(tools, common.AllowedToolNames)
+		tools = openaiclient.FilterTools(tools, common.AllowedToolNames)
 	}
 	requestTools, err := requestTools(tools)
 	if err != nil {
@@ -244,6 +244,9 @@ func replayResponseOutput(message *agentschema.Message, config providers.ModelCo
 		// raw override so stateless continuation replay remains byte-for-byte exact.
 		items = append(items, param.Override[responses.ResponseInputItemUnionParam](projected))
 	}
+	if len(items) == 0 && message.Content != "" {
+		return nil, false, nil
+	}
 	return items, true, nil
 }
 
@@ -356,24 +359,8 @@ func applyThinkingLevel(params *responses.ResponseNewParams, compatibility Compa
 }
 
 func (model *ChatModel) requestOptions(sessionKey string) []option.RequestOption {
-	keys := make([]string, 0, len(model.compatibility.ExtraBody))
-	for key := range model.compatibility.ExtraBody {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	result := make([]option.RequestOption, 0, len(keys))
-	for _, key := range keys {
-		result = append(result, option.WithJSONSet(protocolutil.EscapeJSONPathKey(key), model.compatibility.ExtraBody[key]))
-	}
-	if mapping := model.config.SessionKeyMapping; mapping != nil && sessionKey != "" {
-		switch mapping.Location {
-		case providers.SessionKeyLocationHeader:
-			result = append(result, option.WithHeader(mapping.Name, sessionKey))
-		case providers.SessionKeyLocationBody:
-			result = append(result, option.WithJSONSet(protocolutil.EscapeJSONPathKey(mapping.Name), sessionKey))
-		}
-	}
-	return result
+	result := make([]option.RequestOption, 0, len(model.compatibility.ExtraBody)+1)
+	return openaiclient.AppendExtraBodyOptions(result, model.compatibility.ExtraBody, model.config.SessionKeyMapping, sessionKey)
 }
 
 func applyOutputFormat(params *responses.ResponseNewParams, format *providers.OutputFormat) error {

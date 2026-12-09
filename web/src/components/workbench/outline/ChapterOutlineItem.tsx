@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useState, type MouseEvent } from 'react'
 import { BookOpen, CheckCircle2, Circle, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ChapterSummary } from '@/lib/api'
@@ -10,10 +10,16 @@ interface ChapterOutlineItemProps {
   active: boolean
   onSelectFile: (path: string) => void | Promise<void>
   onSetChapterConfirmed: (path: string, confirmed: boolean) => void | Promise<void>
+  onOpenInReference?: (path: string) => void
   onReferenceFile?: (path: string) => void
   onRevealFile?: (path: string) => void | Promise<void>
   onRenameItem?: (path: string, newName: string) => Promise<void>
   onDeleteItem?: (path: string) => Promise<void>
+  onDeleteWithRenumber?: (path: string, renumber: boolean) => Promise<void>
+  onInsertBefore?: (anchorPath: string) => void
+  onInsertAfter?: (anchorPath: string) => void
+  onExportTxt?: (targetPath: string) => void
+  isSection?: boolean
   fileOperations?: OutlineFileMenuOperations
 }
 
@@ -23,15 +29,26 @@ export const ChapterOutlineItem = memo(function ChapterOutlineItem({
   active,
   onSelectFile,
   onSetChapterConfirmed,
+  onOpenInReference,
   onReferenceFile,
   onRevealFile,
   onRenameItem,
   onDeleteItem,
+  onDeleteWithRenumber,
+  onInsertBefore,
+  onInsertAfter,
+  onExportTxt,
+  isSection = false,
   fileOperations,
 }: ChapterOutlineItemProps) {
   const { t } = useTranslation()
   const [saving, setSaving] = useState(false)
-  const handleSelect = () => {
+  const handleSelect = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.altKey && onOpenInReference) {
+      event.preventDefault()
+      onOpenInReference(chapter.path)
+      return
+    }
     void onSelectFile(chapter.path)
   }
   const handleToggleConfirmed = async () => {
@@ -51,10 +68,18 @@ export const ChapterOutlineItem = memo(function ChapterOutlineItem({
     <OutlineFileActions
       path={chapter.path}
       triggerPlacement="top"
+      onOpenInReference={onOpenInReference}
       onReferenceFile={onReferenceFile}
       onRevealFile={onRevealFile}
       onRenameItem={onRenameItem}
       onDeleteItem={onDeleteItem}
+      onDeleteWithRenumber={onDeleteWithRenumber}
+      deleteRenumberLabel={isSection ? 'bookStructure.deleteRenumberSections' : 'bookStructure.deleteRenumberChapters'}
+      insertBeforeLabel={isSection ? 'bookStructure.insertSectionBefore' : 'bookStructure.insertChapterBefore'}
+      onInsertBefore={onInsertBefore}
+      insertAfterLabel={isSection ? 'bookStructure.insertSectionAfter' : 'bookStructure.insertChapterAfter'}
+      onInsertAfter={onInsertAfter}
+      onExportTxt={onExportTxt}
       fileOperations={fileOperations}
     >
       <div

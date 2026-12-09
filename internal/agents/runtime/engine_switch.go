@@ -48,8 +48,25 @@ func (engines *Engines) ApplyEngineSelection(ctx context.Context, native *execut
 	return sess.SetRuntimeConfig(next, revision)
 }
 
+// RecoverAndReconcile closes abandoned external runs and settles interrupted
+// non-ask host tools without replaying side effects.
+func (engines *Engines) RecoverAndReconcile(ctx context.Context, projectID string, sess *session.Session, workspace, stateRoot string) error {
+	if err := engines.Operations.Recover(ctx, projectID, sess); err != nil {
+		return err
+	}
+	return external.Reconcile(ctx, sess, workspace, stateRoot)
+}
+
 func (engines *Engines) validateEngineSwitch(ctx context.Context, native *execution.Runtime, sess *session.Session, options agentrun.Options, target config.RuntimeSelection, cfg config.Config) error {
-	if err := engines.Operations.Recover(ctx, options.ProjectID, sess); err != nil {
+	workspace := options.Workspace
+	if workspace == "" {
+		workspace = cfg.Workspace
+	}
+	stateRoot := options.StateRoot
+	if stateRoot == "" {
+		stateRoot = cfg.ProjectStoreDir
+	}
+	if err := engines.RecoverAndReconcile(ctx, options.ProjectID, sess, workspace, stateRoot); err != nil {
 		return err
 	}
 	modes := []string{options.Mode}
@@ -81,13 +98,6 @@ func (engines *Engines) validateEngineSwitch(ctx context.Context, native *execut
 		if err != nil && !errors.Is(err, execution.ErrRuntimeProjectionUnavailable) {
 			return err
 		}
-	}
-	workspace := cfg.Workspace
-	if workspace == "" {
-		workspace = options.Workspace
-	}
-	if err := external.Reconcile(ctx, sess, workspace, cfg.ProjectStoreDir); err != nil {
-		return err
 	}
 	if err := sess.ReadExternal(ctx, func(state session.ExternalState) error { return state.Projection.RequireIdle() }); err != nil {
 		return err

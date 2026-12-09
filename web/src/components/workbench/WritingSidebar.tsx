@@ -5,7 +5,7 @@ import { LoadingState } from '@/components/common/LoadingState'
 import { SearchPanel } from '@/components/Sidebar/SearchPanel'
 import { WritingProjectExplorer } from '@/features/project-explorer/WritingProjectExplorer'
 import type { FileNode } from '@/hooks/useWorkspace'
-import type { ChapterStructure, ManuscriptNode, ChapterSummary, DocumentPreview, WorkspaceSearchResult } from '@/lib/api'
+import type { ChapterStructure, ChapterSummary, DocumentPreview, ManuscriptInsertInput, ManuscriptMutationResult, ManuscriptNode, ManuscriptPathRename, WorkspaceSearchResult } from '@/lib/api'
 import { ChapterOutline, type OutlineRevealRequest } from './outline/ChapterOutline'
 
 const StableSearchPanel = memo(SearchPanel)
@@ -28,14 +28,21 @@ interface WritingSidebarProps {
   selectedFile: string | null
   loreTabActive: boolean
   revealRequest: OutlineRevealRequest | null
+  searchQueryIntent?: { query: string; nonce: number } | null
   projectExplorerRefreshSignal: number
   onSetSidebarView: (view: 'outline' | 'files' | 'search') => void
   onSelectOutlineFile: (path: string) => boolean | void | Promise<boolean | void>
   onOpenLoreTab: () => Promise<boolean>
+  onOpenInReference?: (path: string) => void
   onReferenceFile: (path: string) => void
   onRevealFile: (path: string) => void | Promise<void>
   onRenameItem: (path: string, newName: string) => Promise<void>
   onDeleteItem: (path: string) => Promise<void>
+  onInsertManuscriptItem?: (input: ManuscriptInsertInput) => Promise<ManuscriptMutationResult>
+  onDeleteManuscriptItem?: (path: string, renumber: boolean) => Promise<ManuscriptMutationResult | void>
+  onRenumberChapters?: () => void
+  onExportTxt?: (initialTargetPath?: string) => void
+  manuscriptRenames?: { renames: readonly ManuscriptPathRename[]; nonce: number } | null
   onRequestBookSettingCreate: (item: { path: string; title: string }) => void
   onSetChapterConfirmed: (path: string, confirmed: boolean) => void | Promise<void>
   onSelectSearchResult: (result: WorkspaceSearchResult, query: string) => void
@@ -65,14 +72,21 @@ export const WritingSidebar = memo(function WritingSidebar({
   selectedFile,
   loreTabActive,
   revealRequest,
+  searchQueryIntent,
   projectExplorerRefreshSignal,
   onSetSidebarView,
   onSelectOutlineFile,
   onOpenLoreTab,
+  onOpenInReference,
   onReferenceFile,
   onRevealFile,
   onRenameItem,
   onDeleteItem,
+  onInsertManuscriptItem,
+  onDeleteManuscriptItem,
+  onRenumberChapters,
+  onExportTxt,
+  manuscriptRenames,
   onRequestBookSettingCreate,
   onSetChapterConfirmed,
   onSelectSearchResult,
@@ -127,12 +141,18 @@ export const WritingSidebar = memo(function WritingSidebar({
             revealRequest={revealRequest}
             onSelectFile={async (path) => { const accepted = await onSelectOutlineFile(path); if (accepted !== false) { showMobileWritingView('editor'); closeMobilePanes() } }}
             onOpenLoreTab={async () => { const accepted = await onOpenLoreTab(); if (accepted) { showMobileWritingView('editor'); closeMobilePanes() } return accepted }}
+            onOpenInReference={onOpenInReference ? (path) => { onOpenInReference(path); closeMobilePanes() } : undefined}
             onReferenceFile={onReferenceFile}
             onRevealFile={onRevealFile}
             onRenameItem={onRenameItem}
             onDeleteItem={onDeleteItem}
+            onDeleteManuscriptItem={onDeleteManuscriptItem}
             onCopyItem={onCopyItem}
             onCreateItem={onCreateItem}
+            onInsertManuscriptItem={onInsertManuscriptItem}
+            onRenumberChapters={onRenumberChapters}
+            onExportTxt={onExportTxt}
+            manuscriptRenames={manuscriptRenames}
             onChangeStructure={onChangeStructure}
             onRequestBookSettingCreate={onRequestBookSettingCreate}
             onSetChapterConfirmed={onSetChapterConfirmed}
@@ -143,6 +163,7 @@ export const WritingSidebar = memo(function WritingSidebar({
               <div className="h-full overflow-y-auto p-2">
                 <StableSearchPanel
                   projectId={projectId}
+                  initialQueryIntent={searchQueryIntent}
                   onSelectResult={(result, query) => { onSelectSearchResult(result, query); showMobileWritingView('editor'); closeMobilePanes() }}
                   onBeforeReplace={onBeforeReplace}
                   onWorkspaceChanged={onExternalContentChange}

@@ -57,7 +57,8 @@ type LogProbs struct {
 
 // PromptTokenDetails contains the provider's prompt-token breakdown.
 type PromptTokenDetails struct {
-	CachedTokens int `json:"cached_tokens"`
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 }
 
 // CompletionTokensDetails contains the provider's completion-token breakdown.
@@ -158,15 +159,6 @@ type Message struct {
 	TaskCompletion   *TaskCompletionMessageMeta `json:"task_completion,omitempty"`
 	ReasoningContent string                     `json:"reasoning_content,omitempty"`
 	Extra            map[string]any             `json:"extra,omitempty"`
-}
-
-// AssistantOutputMultiContent returns the assistant multimodal wire elements.
-// The persisted field name remains assistant_output_multi_content.
-func (m *Message) AssistantOutputMultiContent() []json.RawMessage {
-	if m == nil {
-		return nil
-	}
-	return m.AssistantGenMultiContent
 }
 
 // SystemMessage constructs a system message.
@@ -803,6 +795,10 @@ func mergeUsage(target, incoming *TokenUsage) {
 	target.PromptTokenDetails.CachedTokens = max(
 		target.PromptTokenDetails.CachedTokens,
 		incoming.PromptTokenDetails.CachedTokens,
+	)
+	target.PromptTokenDetails.CacheWriteTokens = max(
+		target.PromptTokenDetails.CacheWriteTokens,
+		incoming.PromptTokenDetails.CacheWriteTokens,
 	)
 	target.CompletionTokensDetails.ReasoningTokens = max(
 		target.CompletionTokensDetails.ReasoningTokens,

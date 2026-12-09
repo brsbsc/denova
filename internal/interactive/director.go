@@ -1,9 +1,5 @@
 package interactive
 
-import (
-	"strings"
-)
-
 func DefaultDirectorEventTemplates() []DirectorEvent {
 	return []DirectorEvent{
 		directorEventTemplate("face_slap", "打脸反转", "打脸", "让轻视主角的一方在公开场合被事实反证。"),
@@ -62,13 +58,4 @@ func latestTurnForBranchHead(lines []StoryEventRecord, head string) *TurnEvent {
 		return &turn
 	}
 	return nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

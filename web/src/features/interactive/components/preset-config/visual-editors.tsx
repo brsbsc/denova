@@ -1,14 +1,17 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Copy, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { cn } from '@/lib/utils'
 import type { EventPackageModule, TellerEventCard } from '../../types'
-import { presetDetailScrollPaneClassName as detailScrollPaneClassName, presetFieldGridClassName as fieldGridClassName, presetIconActionClassName as iconActionClassName, presetInputClassName as inputClassName } from './editor-styles'
+import {
+  presetDetailScrollPaneClassName as detailScrollPaneClassName,
+  presetFieldGridClassName as fieldGridClassName,
+  presetIconActionClassName as iconActionClassName,
+  presetInputClassName as inputClassName,
+} from './editor-styles'
 import { PresetField as Field } from './PresetField'
 import { PresetTabsList } from './PresetTabsList'
 import { cloneWithNewId, itemKey, joinListInput, nextPresetId, splitListInput } from './utils'
@@ -98,8 +101,15 @@ function EventCardDetails({
 }) {
   const { t } = useTranslation()
   return (
-    <DetailPanel dense>
-      <DetailActions onCopy={onCopy} onDelete={onDelete} />
+    <section className="grid min-w-0 gap-3 rounded-[14px] bg-[var(--nova-surface-2)] p-3">
+      <div className="flex justify-end gap-2">
+        <Button className={iconActionClassName} variant="outline" size="icon-sm" onClick={onCopy} aria-label={t('settingPanel.presetConfig.copy')}>
+          <Copy data-icon="inline-start" />
+        </Button>
+        <Button className={iconActionClassName} variant="outline" size="icon-sm" onClick={onDelete} aria-label={t('common.delete')}>
+          <Trash2 data-icon="inline-start" />
+        </Button>
+      </div>
       <div className={fieldGridClassName}>
         <Field label={t('settingPanel.presetConfig.id')}><Input className={inputClassName} value={item.id || ''} onChange={(event) => onPatch({ id: event.target.value })} /></Field>
         <Field label={t('settingPanel.presetConfig.typeName')}><Input className={inputClassName} value={item.type_name || ''} onChange={(event) => onPatch({ type_name: event.target.value })} /></Field>
@@ -111,33 +121,6 @@ function EventCardDetails({
       <Field label={t('settingPanel.presetConfig.descriptionMarkdown')}>
         <Textarea autoResize={false} className="nova-field min-h-28 resize-y text-xs leading-5 shadow-none focus-visible:ring-0" value={item.description_markdown || ''} onChange={(event) => onPatch({ description_markdown: event.target.value })} />
       </Field>
-    </DetailPanel>
-  )
-}
-
-function DetailPanel({
-  children,
-  dense = false,
-  className = '',
-  title,
-  description,
-  meta,
-  actions,
-}: {
-  children: ReactNode
-  dense?: boolean
-  className?: string
-  title?: string
-  description?: string
-  meta?: string
-  actions?: ReactNode
-}) {
-  return (
-    <section className={cn('grid min-w-0 gap-3 rounded-[14px] bg-[var(--nova-surface-2)]', dense ? 'p-3' : 'p-4', className)}>
-      {title || description || meta || actions ? (
-        <EditorSectionHeader title={title} description={description} meta={meta} actions={actions} />
-      ) : null}
-      {children}
     </section>
   )
 }
@@ -145,52 +128,6 @@ function DetailPanel({
 function EmptyDetail({ children }: { children: ReactNode }) {
   return <div className="flex min-h-48 items-center justify-center rounded-[12px] border border-dashed border-[var(--nova-border)] bg-[var(--nova-surface-2)] px-3 py-8 text-center text-xs text-[var(--nova-text-faint)]">{children}</div>
 }
-
-export function EditorSectionHeader({
-  title,
-  description,
-  meta,
-  actions,
-}: {
-  title?: string
-  description?: string
-  meta?: string
-  actions?: ReactNode
-}) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0">
-        {title ? <div className="truncate text-sm font-semibold text-[var(--nova-text)]">{title}</div> : null}
-        {description ? <div className="mt-1 line-clamp-2 text-[11px] leading-5 text-[var(--nova-text-faint)]">{description}</div> : null}
-      </div>
-      {meta || actions ? (
-        <div className="flex shrink-0 items-center gap-2">
-          {meta ? (
-            <Badge variant="outline" className="h-6 rounded-full border-[var(--nova-border)] bg-[var(--nova-surface-2)] px-2.5 text-[10px] font-normal text-[var(--nova-text-faint)]">
-              {meta}
-            </Badge>
-          ) : null}
-          {actions}
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
-function DetailActions({ onCopy, onDelete }: { onCopy?: () => void; onDelete?: () => void }) {
-  const { t } = useTranslation()
-  return (
-    <div className="flex justify-end gap-2">
-      <Button className={iconActionClassName} variant="outline" size="icon-sm" disabled={!onCopy} onClick={onCopy} aria-label={t('settingPanel.presetConfig.copy')}>
-        <Copy data-icon="inline-start" />
-      </Button>
-      <Button className={iconActionClassName} variant="outline" size="icon-sm" disabled={!onDelete} onClick={onDelete} aria-label={t('common.delete')}>
-        <Trash2 data-icon="inline-start" />
-      </Button>
-    </div>
-  )
-}
-
 function SwitchField({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <div className="flex items-end">

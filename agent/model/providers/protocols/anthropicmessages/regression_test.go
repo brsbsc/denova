@@ -38,7 +38,7 @@ func TestRequestMessagesCoalescesConsecutiveToolRoleTurns(t *testing.T) {
 			ToolResult: &agentschema.ToolResultSummary{Status: agentschema.ToolResultError},
 		},
 	}
-	_, messages, err := requestMessages(input, config)
+	_, messages, _, err := requestMessages(input, config, 0)
 	if err != nil {
 		t.Fatalf("requestMessages: %v", err)
 	}

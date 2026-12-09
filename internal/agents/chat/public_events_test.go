@@ -11,13 +11,13 @@ import (
 	"denova/internal/agents/session"
 
 	"github.com/alfredxw/denova/agent"
-	agentcontext "github.com/alfredxw/denova/agent/context"
 	agentcompaction "github.com/alfredxw/denova/agent/context/compaction"
 	agentgoal "github.com/alfredxw/denova/agent/engine/goal"
 	agentevent "github.com/alfredxw/denova/agent/lifecycle/event"
 	agentinteraction "github.com/alfredxw/denova/agent/lifecycle/interaction"
 	agentmodel "github.com/alfredxw/denova/agent/model"
 	agentschema "github.com/alfredxw/denova/agent/schema"
+	agentcanonical "github.com/alfredxw/denova/agent/session/canonical"
 	agenttool "github.com/alfredxw/denova/agent/tool"
 )
 
@@ -311,67 +311,6 @@ func TestPublicEventProjectorPublishesAndBindsAgentCompaction(t *testing.T) {
 	}
 }
 
-func TestPublicEventProjectorPreservesCompleteCleanupLifecycleTelemetry(t *testing.T) {
-	var events []agentrun.Event
-	projector := NewPublicEventProjector(nil, ChatRequest{}, agentrun.Options{
-		AgentKind: "ide", TaskID: "task", RootAgentName: "root",
-	}, func(event agentrun.Event) { events = append(events, event) })
-	metrics := agentcontext.CleanupMetrics{
-		EstimatedTokensBefore: 1_000, EstimatedTokensAfter: 600, ReclaimedTokens: 400,
-		LocalProjectedTokens: 900, ObservedPromptTokens: 1_000, EffectiveTokens: 1_000,
-		ContextWindowTokens: 1_200, PressureBefore: .83, PressureAfter: .5,
-		BodyPressureBefore: .8, BodyPressureAfter: .4, StablePrefixTokens: 100,
-		CandidateTokens: 500, ProtectedResults: 2, EarliestChanged: 3, WarmSuffixTokens: 90,
-		CacheViableCandidateTokens: 450, SkippedWarmSuffixCount: 1,
-		EagerCandidateCount: 2, EagerSelectedCount: 1, SupersededCandidateCount: 1,
-		DiscardableCandidateCount: 1, MinimumCleanupTokens: 100, PlaceholderTokens: 20,
-		ReplacementCount: 1, EagerOnly: true, PressureScope: "body_after_prefix",
-		ProviderCacheState: "warm", ExecutionMode: "agent_projection", RendererVersion: "tool_result.placeholder.v1",
-	}
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.CleanupStarted{
-		ID: "cleanup-1", Reason: "cleanup_recovery_target_met", Automatic: true, Metrics: metrics,
-	}})
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.CleanupCompleted{
-		ID: "cleanup-1", Reason: "cleanup_recovery_target_met", Automatic: true, Metrics: metrics,
-	}})
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.CleanupFailed{
-		ID: "cleanup-2", Reason: "projection failed", Automatic: true, Metrics: metrics,
-	}})
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.CleanupSkipped{
-		ID: "cleanup-3", Reason: "cleanup_not_cost_effective", Automatic: true, Metrics: metrics,
-	}})
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.CleanupCommitted{
-		Automatic: true,
-		State: agentcontext.CleanupState{ID: "cleanup-1", Revision: 2, SourceStart: 0, SourceEnd: 6,
-			Renderer: "tool_result.placeholder.v1", Replacements: []agentcontext.CleanupReplacement{{MessageIndex: 3}}, Metrics: metrics},
-	}})
-	if len(events) != 5 {
-		t.Fatalf("Cleanup lifecycle event count=%d: %#v", len(events), events)
-	}
-	wantStatuses := []string{"started", "completed", "failed", "skipped", "committed"}
-	for index, want := range wantStatuses {
-		if events[index].Type != "context_cleanup" || events[index].DataString("status") != want ||
-			events[index].DataString("phase") != "model_step" ||
-			eventDataInt(events[index].Data, "estimated_reclaimed_tokens") != 400 ||
-			eventDataInt(events[index].Data, "stable_prefix_tokens") != 100 {
-			t.Fatalf("Cleanup event %d=%#v, want status=%s", index, events[index], want)
-		}
-	}
-	if events[2].DataString("error") != "projection failed" ||
-		events[3].DataString("skipped_reason") != "cleanup_not_cost_effective" ||
-		eventDataInt(events[4].Data, "epoch") != 2 || eventDataInt(events[4].Data, "replacement_count") != 1 ||
-		events[4].DataString("renderer") != "tool_result.placeholder.v1" {
-		t.Fatalf("Cleanup lifecycle details=%#v", events)
-	}
-	if eventDataInt(events[0].Data, "observed_prompt_tokens") != 1_000 ||
-		eventDataInt(events[0].Data, "cache_viable_candidate_tokens") != 450 ||
-		eventDataInt(events[0].Data, "eager_receipt_fallback_count") != 1 ||
-		events[0].DataString("cleanup_execution_mode") != "agent_projection" ||
-		events[0].DataString("provider_cache_state") != "warm" {
-		t.Fatalf("Cleanup detailed telemetry=%#v", events[0].Data)
-	}
-}
-
 func TestPublicEventProjectorProjectsBoundedContextNormalizerTelemetry(t *testing.T) {
 	var events []agentrun.Event
 	projector := NewPublicEventProjector(nil, ChatRequest{}, agentrun.Options{
@@ -602,23 +541,60 @@ func TestPublicEventProjectorKeepsNextInteractiveResponseNarrativeAfterToolOnlyR
 	}
 }
 
-func TestPublicEventProjectorUsesAccumulatedInteractiveNarrativeAsCanonicalOutput(t *testing.T) {
-	projector := NewPublicEventProjector(nil, ChatRequest{}, agentrun.Options{
-		AgentKind: agentrun.AgentKindInteractiveStory, TaskID: "task", RootAgentName: "game",
-	}, nil)
-	root := agentevent.EventSource{Name: "game", Path: []string{"game"}}
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.AssistantDelta{Source: root, Delta: "门后传来脚步声。"}})
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.ToolInputStarted{
-		Source: root, CallID: "submit-1", ProviderCallID: "provider-submit", Name: "submit_interactive_turn",
-	}})
-	projector.Project(agentevent.Event{RunID: "run", Payload: agentevent.ModelCompleted{Source: root, RequestedTools: []string{"submit_interactive_turn"}}})
-
-	message, transcript := projector.ProjectCanonicalOutput(agentschema.AssistantMessage("", nil))
-	if message == nil || message.Content != "门后传来脚步声。" || len(message.ToolCalls) != 0 {
+func TestProjectCanonicalOutputUsesSynchronousInteractiveTranscript(t *testing.T) {
+	turnMessages := []*agentschema.Message{
+		agentschema.UserMessage("推开门"),
+		{
+			Role:             agentschema.Assistant,
+			ReasoningContent: "先查设定。",
+			Content:          "需要读取资料。",
+			ToolCalls:        []agentschema.ToolCall{{ID: "call-1", Function: agentschema.FunctionCall{Name: "read_lore"}}},
+			AgentMeta:        &agentschema.AgentMessageMeta{ModelResponseOrdinal: 1},
+		},
+		agentschema.ToolMessage(agentschema.TextToolResult("lore"), "call-1"),
+		{
+			Role:      agentschema.Assistant,
+			Content:   "门后传来脚步声。",
+			ToolCalls: []agentschema.ToolCall{{ID: "call-2", Function: agentschema.FunctionCall{Name: "submit_interactive_turn"}}},
+			AgentMeta: &agentschema.AgentMessageMeta{ModelResponseOrdinal: 2},
+		},
+		agentschema.ToolMessage(agentschema.TextToolResult("ok"), "call-2"),
+	}
+	message, transcript := ProjectCanonicalOutput(
+		ChatRequest{},
+		agentrun.Options{AgentKind: agentrun.AgentKindInteractiveStory, TaskID: "task", RootAgentName: "game"},
+		agentcanonical.OutputCommitRequest{
+			Message:         *agentschema.AssistantMessage("", nil),
+			CompletedByTool: true,
+			ContextMessages: turnMessages,
+			ActiveUserIndex: 0,
+		},
+	)
+	if message == nil || message.Content != "门后传来脚步声。" || message.ReasoningContent != "先查设定。需要读取资料。" || len(message.ToolCalls) != 0 {
 		t.Fatalf("canonical interactive message = %#v", message)
 	}
-	if transcript == nil || transcript.Content != message.Content {
+	if transcript == nil || transcript.Content != message.Content || transcript.Thinking != message.ReasoningContent {
 		t.Fatalf("canonical interactive transcript = %#v", transcript)
+	}
+	if _, exists := message.Extra[agentschema.ExtraKeyProviderContinuation]; exists {
+		t.Fatalf("tool-completed summary retained provider continuation: %#v", message.Extra)
+	}
+}
+
+func TestProjectCanonicalOutputClearsContinuationInPlanMode(t *testing.T) {
+	continuation := map[string]any{"version": 1, "payload": []any{"raw-plan"}}
+	raw := agentschema.AssistantMessage("<proposed_plan>\n# Chapter 1\n1. Draft scene\n</proposed_plan>", nil)
+	raw.Extra = map[string]any{agentschema.ExtraKeyProviderContinuation: continuation}
+	projected, transcript := ProjectCanonicalOutput(
+		ChatRequest{PlanMode: true},
+		agentrun.Options{AgentKind: agentrun.AgentKindIDE, TaskID: "task", RootAgentName: "writer"},
+		agentcanonical.OutputCommitRequest{Message: *raw},
+	)
+	if projected == nil || transcript == nil || projected.Content != "" {
+		t.Fatalf("unexpected plan mode projection: msg=%#v transcript=%#v", projected, transcript)
+	}
+	if _, exists := projected.Extra[agentschema.ExtraKeyProviderContinuation]; exists {
+		t.Fatalf("plan mode retained stale provider continuation: %#v", projected.Extra)
 	}
 }
 

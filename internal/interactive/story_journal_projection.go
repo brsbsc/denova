@@ -10,8 +10,11 @@ import (
 )
 
 const (
-	// Version 22 maintains LatestTurnParentID and parent checkpoints across branches and rewinds.
-	storyProjectionVersion      = 22
+	// Version 23 combines LatestTurnParentID/parent checkpoints across branches
+	// and rewinds with removing synthetic post-tool assistant messages from turn
+	// model counts and unifying provider continuations onto model-context side
+	// events, forcing existing v22 sidecars to rebuild.
+	storyProjectionVersion      = 23
 	storyRecentTransactionLimit = 200
 	storyRecentCommitLimit      = 200
 	storyTurnAnchorEvery        = 256
@@ -325,7 +328,7 @@ func (projection *storyJournalProjection) applyEvent(cursor conversationjournal.
 			return err
 		}
 		projection.rememberCommit(cursor, StoryEventTypeModelContextBatch, normalized.ID, normalized.BranchID, normalized.AgentCommandID, normalized.AgentOperationID, normalized.AgentCycle, "")
-	case StoryEventTypeProviderContinuation, StoryEventTypeModelContextProviderContinuation:
+	case StoryEventTypeModelContextProviderContinuation:
 		// Opaque state is joined to its owner only by bounded model-history reads.
 		// It never changes branch state or public projections by itself.
 	case StoryEventTypeBranchPlanUpdated:

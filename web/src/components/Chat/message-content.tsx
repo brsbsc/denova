@@ -13,11 +13,17 @@ import {
 } from 'streamdown'
 import { useTranslation } from 'react-i18next'
 import { ImagePreviewDialog } from '@/components/common/ImagePreviewDialog'
+import {
+  LORE_LENS_ATTR,
+  LORE_LENS_CLASS,
+  useLoreLensMatcher,
+  type LoreEntityMatcher,
+} from '@/features/lore/lore-entity-matcher'
 import { projectFileAssetURL, type ThinkingChatMessage } from '@/lib/api'
 import { findDialogueHighlightRanges } from '@/lib/dialogue-highlight'
 import { useBottomScrollLock } from '@/hooks/useBottomScrollLock'
 import { isWorkspaceImagePath } from '@/lib/workspace-file-kind'
-import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/components/ai-elements/reasoning'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { useAgentTraceDisplay } from './agent-trace-display'
 import { agentContentPreview } from './agent-content-preview'
 import { AgentSourceBadge } from './message-source-badge'
@@ -92,10 +98,14 @@ export const MarkdownContent = memo(function MarkdownContent({
   animateWords = true,
 }: MarkdownContentProps) {
   const { t } = useTranslation()
+  const contextLoreMatcher = useLoreLensMatcher()
+  const loreMatcher = !streaming && contextLoreMatcher?.hasTerms ? contextLoreMatcher : null
   const components = useMemo(() => ({
-    ...(highlightDialogue ? dialogueMarkdownComponents : markdownComponents),
+    ...(highlightDialogue || loreMatcher
+      ? buildProseMarkdownComponents(highlightDialogue, loreMatcher)
+      : markdownComponents),
     img: (props: ChatMarkdownImageProps) => <ChatMarkdownImage {...props} projectId={projectId} />,
-  }) as StreamdownComponents, [highlightDialogue, projectId])
+  }) as StreamdownComponents, [highlightDialogue, loreMatcher, projectId])
   const translations = useMemo<Partial<StreamdownTranslations>>(() => ({
     copied: t('chat.action.copyMessageDone'),
     copyCode: t('chat.markdown.copyCode'),
@@ -110,6 +120,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   // retain Streamdown's horizontal overflow behavior.
   return (
     <Streamdown
+      key={loreMatcher ? `lore:${loreMatcher.signature}` : 'plain'}
       animated={animateWords && content.length <= MAX_ANIMATED_CONTENT_CHARACTERS}
       className="nova-streamdown min-w-0 space-y-2"
       components={components}
@@ -132,17 +143,20 @@ const markdownComponents = {
   img: ChatMarkdownImage,
 }
 
-const dialogueMarkdownComponents = {
-  ...markdownComponents,
-  p: ({ children }: { children?: ReactNode }) => <p>{highlightDialogueNodes(children)}</p>,
-  li: ({ children }: { children?: ReactNode }) => <li>{highlightDialogueNodes(children)}</li>,
-  h1: ({ children }: { children?: ReactNode }) => <h1>{highlightDialogueNodes(children)}</h1>,
-  h2: ({ children }: { children?: ReactNode }) => <h2>{highlightDialogueNodes(children)}</h2>,
-  h3: ({ children }: { children?: ReactNode }) => <h3>{highlightDialogueNodes(children)}</h3>,
-  h4: ({ children }: { children?: ReactNode }) => <h4>{highlightDialogueNodes(children)}</h4>,
-  h5: ({ children }: { children?: ReactNode }) => <h5>{highlightDialogueNodes(children)}</h5>,
-  h6: ({ children }: { children?: ReactNode }) => <h6>{highlightDialogueNodes(children)}</h6>,
-  blockquote: ({ children }: { children?: ReactNode }) => <blockquote>{highlightDialogueNodes(children)}</blockquote>,
+function buildProseMarkdownComponents(highlightDialogue: boolean, loreMatcher: LoreEntityMatcher | null) {
+  const decorate = (children: ReactNode) => decorateProseBlock(children, highlightDialogue, loreMatcher)
+  return {
+    ...markdownComponents,
+    p: ({ children }: { children?: ReactNode }) => <p>{decorate(children)}</p>,
+    li: ({ children }: { children?: ReactNode }) => <li>{decorate(children)}</li>,
+    h1: ({ children }: { children?: ReactNode }) => <h1>{decorate(children)}</h1>,
+    h2: ({ children }: { children?: ReactNode }) => <h2>{decorate(children)}</h2>,
+    h3: ({ children }: { children?: ReactNode }) => <h3>{decorate(children)}</h3>,
+    h4: ({ children }: { children?: ReactNode }) => <h4>{decorate(children)}</h4>,
+    h5: ({ children }: { children?: ReactNode }) => <h5>{decorate(children)}</h5>,
+    h6: ({ children }: { children?: ReactNode }) => <h6>{decorate(children)}</h6>,
+    blockquote: ({ children }: { children?: ReactNode }) => <blockquote>{decorate(children)}</blockquote>,
+  }
 }
 
 function ChatMarkdownLink({ href, children }: { href?: string; title?: string; children?: ReactNode }) {
@@ -198,35 +212,111 @@ function shouldShowImagePath(src: string) {
   return Boolean(trimmed && !/^(data:|blob:)/i.test(trimmed))
 }
 
-function highlightDialogueNodes(children: ReactNode): ReactNode {
+function decorateProseBlock(
+  children: ReactNode,
+  highlightDialogue: boolean,
+  loreMatcher: LoreEntityMatcher | null,
+): ReactNode {
+  const seenItemIds = loreMatcher ? new Set<string>() : undefined
+  return decorateProseNodes(children, highlightDialogue, loreMatcher, seenItemIds)
+}
+
+function decorateProseNodes(
+  children: ReactNode,
+  highlightDialogue: boolean,
+  loreMatcher: LoreEntityMatcher | null,
+  seenItemIds: Set<string> | undefined,
+): ReactNode {
   return Children.map(children, (child, index) => {
-    if (typeof child === 'string') return highlightDialogueText(child, true, `md-${index}`)
+    if (typeof child === 'string') {
+      return decorateProseText(child, highlightDialogue, loreMatcher, seenItemIds, `md-${index}`)
+    }
     if (!isValidElement(child)) return child
+    if (child.type === 'code' || child.type === 'pre' || child.type === 'a' || child.type === ChatMarkdownLink || child.type === ChatMarkdownImage) {
+      return child
+    }
     const props = child.props as { children?: ReactNode }
     if (props.children === undefined) return child
-    return cloneElement(child, undefined, highlightDialogueNodes(props.children))
+    return cloneElement(child, undefined, decorateProseNodes(props.children, highlightDialogue, loreMatcher, seenItemIds))
   })
 }
 
-function highlightDialogueText(text: string, enabled: boolean, keyPrefix: string): ReactNode {
-  if (!enabled || !text) return text
-  const nodes: ReactNode[] = []
+function decorateProseText(
+  text: string,
+  highlightDialogue: boolean,
+  loreMatcher: LoreEntityMatcher | null,
+  seenItemIds: Set<string> | undefined,
+  keyPrefix: string,
+): ReactNode {
+  if (!text) return text
+  if (!highlightDialogue) {
+    const nodes: ReactNode[] = []
+    appendLoreTextNodes(nodes, text, loreMatcher, seenItemIds, keyPrefix)
+    if (nodes.length === 1 && typeof nodes[0] === 'string') return nodes[0]
+    return <Fragment key={`${keyPrefix}-lore-frag`}>{nodes}</Fragment>
+  }
   const ranges = findDialogueHighlightRanges(text)
+  if (ranges.length === 0) {
+    const nodes: ReactNode[] = []
+    appendLoreTextNodes(nodes, text, loreMatcher, seenItemIds, keyPrefix)
+    if (nodes.length === 1 && typeof nodes[0] === 'string') return nodes[0]
+    return <Fragment key={`${keyPrefix}-lore-frag`}>{nodes}</Fragment>
+  }
+  const nodes: ReactNode[] = []
   let lastIndex = 0
 
   ranges.forEach((range, index) => {
-    if (range.from > lastIndex) nodes.push(text.slice(lastIndex, range.from))
+    if (range.from > lastIndex) {
+      appendLoreTextNodes(nodes, text.slice(lastIndex, range.from), loreMatcher, seenItemIds, `${keyPrefix}-nar-${index}`)
+    }
+    const dialogueChildren: ReactNode[] = []
+    appendLoreTextNodes(dialogueChildren, text.slice(range.from, range.to), loreMatcher, seenItemIds, `${keyPrefix}-dlg-${index}`)
     nodes.push(
       <span key={`${keyPrefix}-dialogue-${index}`} className="nova-dialogue-highlight">
-        {text.slice(range.from, range.to)}
+        {dialogueChildren}
       </span>,
     )
     lastIndex = range.to
   })
 
-  if (lastIndex < text.length) nodes.push(text.slice(lastIndex))
-  if (nodes.length === 0) return text
-  return <Fragment>{nodes}</Fragment>
+  if (lastIndex < text.length) {
+    appendLoreTextNodes(nodes, text.slice(lastIndex), loreMatcher, seenItemIds, `${keyPrefix}-tail`)
+  }
+  return <Fragment key={`${keyPrefix}-prose-frag`}>{nodes}</Fragment>
+}
+
+function appendLoreTextNodes(
+  target: ReactNode[],
+  text: string,
+  loreMatcher: LoreEntityMatcher | null,
+  seenItemIds: Set<string> | undefined,
+  keyPrefix: string,
+) {
+  if (!text) return
+  if (!loreMatcher) {
+    target.push(text)
+    return
+  }
+  const matches = loreMatcher.findMatches(text, seenItemIds)
+  if (matches.length === 0) {
+    target.push(text)
+    return
+  }
+  let lastIndex = 0
+  matches.forEach((match, index) => {
+    if (match.from > lastIndex) target.push(text.slice(lastIndex, match.from))
+    target.push(
+      <span
+        key={`${keyPrefix}-lore-${index}`}
+        className={LORE_LENS_CLASS}
+        {...{ [LORE_LENS_ATTR]: match.itemId }}
+      >
+        {text.slice(match.from, match.to)}
+      </span>,
+    )
+    lastIndex = match.to
+  })
+  if (lastIndex < text.length) target.push(text.slice(lastIndex))
 }
 
 /** Manual choices override the user's default streaming presentation. */
@@ -245,10 +335,10 @@ export function ThinkingBlock({ projectId, message, content, streaming, showAgen
   return (
     <div className="flex justify-start">
       <div className="w-full">
-        <Reasoning isStreaming={streaming} open={expanded} onOpenChange={setExpanded} className="mb-0">
-          <ReasoningTrigger
+        <Collapsible open={expanded} onOpenChange={setExpanded} className="not-prose mb-0">
+          <CollapsibleTrigger
             aria-label={t(expanded ? 'chat.trace.collapseThinking' : 'chat.trace.expandThinking')}
-            className="flex min-w-0 items-center gap-1 py-1 text-xs text-[var(--nova-text-muted)] hover:text-[var(--nova-text)]"
+            className="flex w-full min-w-0 items-center gap-1 py-1 text-xs text-[var(--nova-text-muted)] transition-colors hover:text-[var(--nova-text)]"
           >
             {streaming && !preview ? (
               <span className="shimmer shrink-0 text-xs font-medium">{t('chat.activity.thinking')}</span>
@@ -265,37 +355,41 @@ export function ThinkingBlock({ projectId, message, content, streaming, showAgen
             ) : <span className="flex-1" />}
             {showAgentSource && message.subagent && <AgentSourceBadge message={message} compact />}
             {expanded ? <ChevronDown aria-hidden="true" className="size-3 shrink-0" /> : <ChevronRight aria-hidden="true" className="size-3 shrink-0" />}
-          </ReasoningTrigger>
-          <ReasoningContent className="mt-0 text-xs">
-            {expanded ? <div data-thinking-scroll-frame className="overflow-hidden rounded-md border border-border/60">
-              <div
-                ref={contentScrollLock.ref}
-                role="region"
-                tabIndex={0}
-                aria-label={t('chat.trace.thinkingContent')}
-                data-nova-scroll-lock="thinking"
-                onScroll={contentScrollLock.onScroll}
-                onWheel={contentScrollLock.onWheel}
-                onKeyDown={contentScrollLock.onKeyDown}
-                className="scroll-fade-y scroll-fade-8 max-h-80 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 py-2 text-xs leading-4 text-[var(--nova-text-muted)] whitespace-normal break-words [overflow-anchor:none] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--nova-accent)]"
-              >
-                <StreamingContentStage content={content} targetContent={streaming ? message.streaming_target_content : undefined} streaming={streaming}>
-                  {(value) => (
-                    <MarkdownContent
-                      content={value}
-                      highlightDialogue={false}
-                      projectId={projectId}
-                      streaming={streaming}
-                      // Word animation events bubble through the thinking
-                      // disclosure; enable this extra work only for full motion.
-                      animateWords={motionIntensity === 'full'}
-                    />
-                  )}
-                </StreamingContentStage>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="nova-reasoning-content mt-0 text-xs text-muted-foreground outline-none">
+            {expanded ? (
+              <div className="whitespace-pre-wrap">
+                <div data-thinking-scroll-frame className="overflow-hidden rounded-md border border-border/60">
+                  <div
+                    ref={contentScrollLock.ref}
+                    role="region"
+                    tabIndex={0}
+                    aria-label={t('chat.trace.thinkingContent')}
+                    data-nova-scroll-lock="thinking"
+                    onScroll={contentScrollLock.onScroll}
+                    onWheel={contentScrollLock.onWheel}
+                    onKeyDown={contentScrollLock.onKeyDown}
+                    className="scroll-fade-y scroll-fade-8 max-h-80 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 py-2 text-xs leading-4 text-[var(--nova-text-muted)] whitespace-normal break-words [overflow-anchor:none] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--nova-accent)]"
+                  >
+                    <StreamingContentStage content={content} targetContent={streaming ? message.streaming_target_content : undefined} streaming={streaming}>
+                      {(value) => (
+                        <MarkdownContent
+                          content={value}
+                          highlightDialogue={false}
+                          projectId={projectId}
+                          streaming={streaming}
+                          // Word animation events bubble through the thinking
+                          // disclosure; enable this extra work only for full motion.
+                          animateWords={motionIntensity === 'full'}
+                        />
+                      )}
+                    </StreamingContentStage>
+                  </div>
+                </div>
               </div>
-            </div> : null}
-          </ReasoningContent>
-        </Reasoning>
+            ) : null}
+          </CollapsibleContent>
+        </Collapsible>
       </div>
     </div>
   )

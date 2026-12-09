@@ -87,11 +87,7 @@ interface AgentChatRequestBody {
   writing_skill?: string
   image_preset_id?: string
   teller_id?: string
-  review_feedback?: Array<{
-    source?: 'workspace_change' | 'document'
-    review_thread_id: string
-    comment_ids: string[]
-  }>
+  comment_ids?: string[]
   attachments?: ChatAttachmentUpload[]
 }
 
@@ -213,7 +209,7 @@ export class AgentChatTransport implements ChatTransport<AgentUIMessage> {
 }
 
 export function buildAgentChatRequestBody(body: AgentChatRequestBody): AgentChatRequestBody {
-  const reviewFeedback = normalizeReviewFeedbackRefs(body.review_feedback)
+  const commentIDs = normalizeCommentIDs(body.comment_ids)
   return {
     ...(body.command_id?.trim() ? { command_id: body.command_id.trim() } : {}),
     ...(body.resume_interruption_id?.trim() ? { resume_interruption_id: body.resume_interruption_id.trim() } : {}),
@@ -227,7 +223,7 @@ export function buildAgentChatRequestBody(body: AgentChatRequestBody): AgentChat
     writing_skill: body.writing_skill || undefined,
     image_preset_id: body.image_preset_id || undefined,
     teller_id: body.teller_id || undefined,
-    review_feedback: reviewFeedback.length ? reviewFeedback : undefined,
+    comment_ids: commentIDs.length ? commentIDs : undefined,
     attachments: body.attachments?.length ? body.attachments : undefined,
   }
 }
@@ -251,24 +247,8 @@ function initialCommandIDFromRequest(init?: RequestInit) {
   }
 }
 
-function normalizeReviewFeedbackRefs(
-  feedback: AgentChatRequestBody['review_feedback'],
-): NonNullable<AgentChatRequestBody['review_feedback']> {
-  const merged = new Map<string, NonNullable<AgentChatRequestBody['review_feedback']>[number]>()
-  for (const selection of feedback ?? []) {
-    const reviewThreadID = selection.review_thread_id.trim()
-    const commentIDs = selection.comment_ids.map((id) => id.trim()).filter(Boolean)
-    if (!reviewThreadID || !commentIDs.length) continue
-    const source = selection.source || 'workspace_change'
-    const key = `${source}\u0000${reviewThreadID}`
-    const current = merged.get(key)
-    merged.set(key, {
-      ...(selection.source ? { source: selection.source } : {}),
-      review_thread_id: reviewThreadID,
-      comment_ids: Array.from(new Set([...(current?.comment_ids ?? []), ...commentIDs])),
-    })
-  }
-  return [...merged.values()]
+function normalizeCommentIDs(ids: AgentChatRequestBody['comment_ids']): string[] {
+  return Array.from(new Set((ids ?? []).map((id) => id.trim()).filter(Boolean)))
 }
 
 /** Reconcile history and replay without retracting a known text prefix. A
@@ -486,17 +466,18 @@ function agentUIPartDedupeIdentity(
 
   if ((type === 'text' || type === 'reasoning') && runID) {
     const segmentID = firstNonEmpty(metadata.display_segment_id || '', readString(raw.id))
+    const text = readString(raw.text).trim()
+    const fingerprint = text
+      ? type === 'reasoning'
+        ? contentPrefixFingerprint(text)
+        : textFingerprint(text)
+      : ''
+    const legacyContentKey = fingerprint ? `run:${runID}:content:${type}:${fingerprint}` : undefined
     if (segmentID) {
       const stableContentKey = `run:${runID}:content:${type}:id:${segmentID}`
-      if (type !== 'reasoning') return { primaryKey: stableContentKey, stableContentKey }
-      const text = readString(raw.text).trim()
-      const legacyContentKey = text ? `run:${runID}:content:${type}:${contentPrefixFingerprint(text)}` : undefined
       return { primaryKey: stableContentKey, legacyContentKey, stableContentKey }
     }
-    const text = readString(raw.text).trim()
-    if (!text) return { primaryKey: '' }
-    const fingerprint = type === 'reasoning' ? contentPrefixFingerprint(text) : textFingerprint(text)
-    const legacyContentKey = `run:${runID}:content:${type}:${fingerprint}`
+    if (!legacyContentKey) return { primaryKey: '' }
     return {
       primaryKey: legacyContentKey,
       legacyContentKey,

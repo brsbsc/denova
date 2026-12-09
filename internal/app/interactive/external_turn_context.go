@@ -10,12 +10,10 @@ import (
 	"denova/config"
 	"denova/internal/agents/attachment"
 	agentchat "denova/internal/agents/chat"
-	agentlifecycle "denova/internal/agents/lifecycle"
 	"denova/internal/agents/runtime/external"
 	"denova/internal/agents/session"
 	"denova/internal/interactive"
 
-	publiccontext "github.com/alfredxw/denova/agent/context"
 	agentschema "github.com/alfredxw/denova/agent/schema"
 	agenttool "github.com/alfredxw/denova/agent/tool"
 )
@@ -70,43 +68,13 @@ func (turn *ExternalTurn) prepareInput(ctx context.Context, mode external.Operat
 			return external.Input{}, err
 		}
 	}
-	fragments, err := publiccontext.ExportLifecycleFragments(prepared.ModelContext.Context)
+	instructions, turnPrefix, err := turn.config.Assembly.PrepareContext(ctx, prepared.ModelContext.Context, turn.config.Config.ActiveAgentRuntime)
 	if err != nil {
 		return external.Input{}, err
 	}
-	if source := turn.config.Assembly.Context; source != nil {
-		shared, err := source.Materialize(ctx, publiccontext.ContextRequest{})
-		if err != nil {
-			return external.Input{}, err
-		}
-		fragments = append(fragments, shared...)
-	}
-	// Author-owned AGENTS.md and CREATOR.md rules belong in the engine's system
-	// instructions, where they weigh the same as in a Native turn. Everything
-	// assembled per turn — state, lore, history — stays in the user text so the
-	// system prefix remains stable for provider cache matching.
-	var standing, turnContext strings.Builder
-	standingRules := turn.config.Config.ActiveAgentRuntime != nil && external.StandingInstructionsSupported(turn.config.Config.ActiveAgentRuntime.Kind)
-	for _, fragment := range fragments {
-		switch fragment.Placement {
-		case agentschema.ContextLeadingMessage, agentschema.ContextStateMessage:
-			if len(fragment.Content) > fragment.HardLimit {
-				return external.Input{}, fmt.Errorf("external Game context exceeds source limit: %s", fragment.Source)
-			}
-			target := &turnContext
-			if standingRules && agentlifecycle.StandingProjectInstructions(fragment) {
-				target = &standing
-			}
-			target.WriteString("\n\n")
-			target.WriteString(fragment.Content)
-		case agentschema.ContextAuditOnly:
-		default:
-			return external.Input{}, fmt.Errorf("unsupported external Game context placement %q", fragment.Placement)
-		}
-	}
 	input := external.Input{
 		Selection:    *turn.config.Config.ActiveAgentRuntime,
-		Instructions: turn.config.Assembly.Composition.Instruction() + standing.String(),
+		Instructions: instructions,
 		Plan:         turn.config.Plan,
 		Workspace:    c.workspace, StoreRoot: turn.config.Config.ProjectStoreDir, DataRoot: turn.config.Config.DataDir(),
 		AgentKind: config.AgentKindInteractiveStory, Locale: turn.config.Config.Language,
@@ -117,7 +85,7 @@ func (turn *ExternalTurn) prepareInput(ctx context.Context, mode external.Operat
 			break
 		}
 	}
-	input.Text = turnContext.String() + "\n\n" + input.Text
+	input.Text = turnPrefix + input.Text
 	for _, guidance := range turn.config.Guidance {
 		// An aligned provider resume omits History, including journaled guidance.
 		// Deliver the accepted instruction in the new turn as well.
@@ -176,22 +144,9 @@ func (turn *ExternalTurn) prepareInput(ctx context.Context, mode external.Operat
 }
 
 func (turn *ExternalTurn) prepareRuntimeInput(ctx context.Context, source external.Input, adapter external.Adapter) (external.Input, error) {
-	var usageErr error
-	preparation := external.HistoryPreparation{Input: source, Adapter: adapter, ProviderInputMaxBytes: turn.inputLimit(), ResolveMedia: turn.media().Resolve, AddUsage: func(usage *agentschema.TokenUsage) { usageErr = turn.recordUsage(usage) }}
-	prepare := turn.config.PrepareHistory
-	if prepare == nil {
-		prepare = func(ctx context.Context, preparation external.HistoryPreparation) (external.Input, error) {
-			return preparation.Prepare(ctx)
-		}
-	}
-	input, err := prepare(ctx, preparation)
-	if err != nil {
-		return external.Input{}, err
-	}
-	if usageErr != nil {
-		return external.Input{}, usageErr
-	}
-	return input, nil
+	return turn.runHistoryPreparation(ctx, external.HistoryPreparation{
+		Input: source, Adapter: adapter, ProviderInputMaxBytes: turn.inputLimit(), ResolveMedia: turn.media().Resolve,
+	})
 }
 
 func externalGameMessages(messages []*agentschema.Message) []external.Message {
@@ -235,6 +190,7 @@ func (turn *ExternalTurn) recordUsage(usage *agentschema.TokenUsage) error {
 		return nil
 	}
 	return turn.config.Conversation.AppendDisplayEvent(session.DisplayEvent{Role: "token_usage", RunID: string(turn.identity.OperationID), AgentKind: config.AgentKindInteractiveStory,
-		PromptTokens: usage.PromptTokens, CachedPromptTokens: usage.PromptTokenDetails.CachedTokens, CompletionTokens: usage.CompletionTokens,
+		PromptTokens: usage.PromptTokens, CachedPromptTokens: usage.PromptTokenDetails.CachedTokens,
+		CacheWritePromptTokens: usage.PromptTokenDetails.CacheWriteTokens, CompletionTokens: usage.CompletionTokens,
 		ReasoningTokens: usage.CompletionTokensDetails.ReasoningTokens, TotalTokens: usage.TotalTokens, CreatedAt: time.Now().UTC()})
 }

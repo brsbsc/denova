@@ -26,7 +26,6 @@ import (
 	agenttool "denova/internal/agents/tool"
 	"denova/internal/book"
 	projectdomain "denova/internal/project"
-	workspacechange "denova/internal/workspace/change"
 
 	agentmodel "github.com/alfredxw/denova/agent/model"
 	agentstream "github.com/alfredxw/denova/agent/model/stream"
@@ -94,13 +93,17 @@ func testInstalledProductExecution(t *testing.T, engine config.RuntimeID, execut
 				var item map[string]any
 				switch ordinal {
 				case 1:
-					item = map[string]any{"type": "function_call", "id": "fc_question", "call_id": "call_question", "name": "ask", "arguments": `{"questions":[{"id":"tone","prompt":"Which tone?"}]}`, "status": "completed"}
+					item = map[string]any{"type": "function_call", "id": "fc_question", "call_id": "call_question", "name": "AskUserQuestion", "arguments": `{"questions":[{"header":"Tone","question":"Which tone?","options":[{"label":"Restrained","description":"Understated"},{"label":"Dramatic","description":"Heightened"}],"multiSelect":false}]}`, "status": "completed"}
 					if engine == config.RuntimeCodex {
 						item["name"] = "request_user_input"
 						item["arguments"] = `{"questions":[{"id":"tone","header":"Tone","question":"Which tone?","options":[{"label":"Restrained","description":"Understated"},{"label":"Dramatic","description":"Heightened"}]}]}`
 					}
 				case 2:
-					item = map[string]any{"type": "function_call", "id": "fc_write", "call_id": "call_write", "name": "write", "arguments": `{"path":"draft.md","content":"The harbor was still.\n"}`, "status": "completed"}
+					name := "write"
+					if engine == config.RuntimeClaude {
+						name = "mcp__denova__write"
+					}
+					item = map[string]any{"type": "function_call", "id": "fc_write", "call_id": "call_write", "name": name, "arguments": `{"path":"draft.md","content":"The harbor was still.\n"}`, "status": "completed"}
 				default:
 					item = map[string]any{"type": "message", "id": "msg_final", "role": "assistant", "status": "completed", "content": []map[string]any{{"type": "output_text", "text": "The restrained draft is saved.", "annotations": []any{}}}}
 				}
@@ -167,9 +170,15 @@ func testInstalledProductExecution(t *testing.T, engine config.RuntimeID, execut
 				cfg.ModelProfiles = []config.ModelProfileSettings{{ID: "api-profile", EndpointID: "api-endpoint", Model: "gateway-model"}}
 			}
 			customID := ""
+			const turnNote = "CUSTOM_TURN_SENTINEL"
 			if scenario.contract != "" {
 				customID = "fixture-custom"
-				cfg.CustomAgents = []config.CustomAgentConfig{{ID: customID, Name: "Fixture author", Contract: scenario.contract, Runtime: preference, Instructions: "Keep the opening restrained. CUSTOM_ROLE_SENTINEL"}}
+				cfg.CustomAgents = []config.CustomAgentConfig{{
+					ID: customID, Name: "Fixture author", Contract: scenario.contract, Runtime: preference,
+					Instructions: "Keep the opening restrained. CUSTOM_ROLE_SENTINEL",
+					ContextBindings: []config.AgentContextBinding{{ID: "turn-note", Slot: config.AgentContextSlotTurn,
+						Purpose: "Apply the requested tone", Content: turnNote, HardLimitBytes: 1024}},
+				}}
 			}
 			selection, err := conversationconfig.DefaultWithCustomAgent(&cfg, scenario.kind, customID)
 			if err != nil {
@@ -256,15 +265,8 @@ func testInstalledProductExecution(t *testing.T, engine config.RuntimeID, execut
 			if err != nil || string(body) != "The harbor was still.\n" {
 				t.Fatalf("domain write: %q, %v", body, err)
 			}
-			changes, err := workspacechange.ForWorkspaceAt(workspace, runtime.ProjectStore)
-			if err != nil {
-				t.Fatal(err)
-			}
-			group, err := changes.GetGroup(ctx, toolRunID)
-			if err != nil || len(group.ChangeSets) != 1 || group.RunID != toolRunID {
-				t.Fatalf("missing original domain receipt: %+v, %v", group, err)
-			}
-			history, err := external.PrepareHistory(ctx, sess)
+			_ = toolRunID
+			history, err := external.PrepareHistory(ctx, sess, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -355,8 +357,9 @@ context_window_tokens = 100000
 			if len(requests) != requestsAfterCompaction || !strings.Contains(requests[1], "Restrained") {
 				t.Fatalf("engine did not continue with answer, requests=%d", len(requests))
 			}
-			if customID != "" && !strings.Contains(requests[0], "CUSTOM_ROLE_SENTINEL") {
-				t.Fatal("custom Agent instructions were lost")
+			if customID != "" && (!strings.Contains(requests[0], "CUSTOM_ROLE_SENTINEL") ||
+				strings.Count(requests[0], turnNote) != 1 || strings.Count(string(modelInput), turnNote) != 1) {
+				t.Fatal("custom instructions or turn binding lost across external and Native execution")
 			}
 		})
 	}
@@ -383,7 +386,7 @@ func emitClaudeProductFixture(emit func(map[string]any), ordinal int, item map[s
 	stop := "end_turn"
 	if item["type"] == "function_call" {
 		stop = "tool_use"
-		block = map[string]any{"type": "tool_use", "id": item["call_id"], "name": "mcp__denova__" + item["name"].(string), "input": map[string]any{}}
+		block = map[string]any{"type": "tool_use", "id": item["call_id"], "name": item["name"], "input": map[string]any{}}
 		delta = map[string]any{"type": "input_json_delta", "partial_json": item["arguments"]}
 	} else {
 		block = map[string]any{"type": "text", "text": ""}

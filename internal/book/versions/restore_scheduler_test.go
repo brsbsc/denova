@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	workspacechange "denova/internal/workspace/change"
+	workspacefs "denova/internal/workspace/fs"
 )
 
 func TestWithProtectedExcludedWorkspaceDirsPreservesBackupOnRestoreFailure(t *testing.T) {
@@ -158,13 +158,14 @@ func TestAutoSchedulerSerializesWithExclusiveWorkspaceAndDrainsOnClose(t *testin
 	if err := os.MkdirAll(filepath.Join(workspace, "chapters"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = workspacechange.ForgetWorkspace(workspace) })
+	t.Cleanup(func() { _ = workspacefs.ForgetWorkspace(workspace) })
 
-	changes, err := workspacechange.ForWorkspaceAt(workspace, stateRoot)
+	fsSvc, err := workspacefs.ForWorkspaceAt(workspace, stateRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	service := NewService(workspace, repoDir)
+	service.SetSnapshotGuard(fsSvc.WithReadLock)
 	service.autoVersionIdleDelay = 5 * time.Millisecond
 
 	settings := VersionAutoSettings{
@@ -177,7 +178,7 @@ func TestAutoSchedulerSerializesWithExclusiveWorkspaceAndDrainsOnClose(t *testin
 	releaseExclusive := make(chan struct{})
 	exclusiveDone := make(chan error, 1)
 	go func() {
-		exclusiveDone <- changes.WithExclusiveWorkspace(context.Background(), func() error {
+		exclusiveDone <- fsSvc.WithWriteLock(context.Background(), func() error {
 			if err := os.WriteFile(filepath.Join(workspace, "chapters", "part1.md"), []byte("one"), 0o644); err != nil {
 				return err
 			}
@@ -189,7 +190,7 @@ func TestAutoSchedulerSerializesWithExclusiveWorkspaceAndDrainsOnClose(t *testin
 
 	<-enteredExclusive
 	service.ScheduleAutoVersion(settings)
-	// Give timer time to fire and block on WithConsistentWorkspaceSnapshot.
+	// Give timer time to fire and block on the snapshot guard read lock.
 	time.Sleep(25 * time.Millisecond)
 
 	close(releaseExclusive)
@@ -235,19 +236,20 @@ func TestCloseWaitsForActiveScheduledAutoVersion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "chapters", "ch01.md"), []byte("draft"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = workspacechange.ForgetWorkspace(workspace) })
+	t.Cleanup(func() { _ = workspacefs.ForgetWorkspace(workspace) })
 
-	changes, err := workspacechange.ForWorkspaceAt(workspace, stateRoot)
+	fsSvc, err := workspacefs.ForWorkspaceAt(workspace, stateRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	service := NewService(workspace, repoDir)
+	service.SetSnapshotGuard(fsSvc.WithReadLock)
 	service.autoVersionIdleDelay = time.Millisecond
 
 	enteredExclusive := make(chan struct{})
 	releaseExclusive := make(chan struct{})
 	go func() {
-		_ = changes.WithExclusiveWorkspace(context.Background(), func() error {
+		_ = fsSvc.WithWriteLock(context.Background(), func() error {
 			close(enteredExclusive)
 			<-releaseExclusive
 			return nil
@@ -302,7 +304,7 @@ func TestMaybeCreateTimedDoesNotPolluteWorkspaceBeforeForWorkspaceAt(t *testing.
 	if err := os.WriteFile(filepath.Join(workspace, "chapters", "ch01.md"), []byte("initial"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = workspacechange.ForgetWorkspace(workspace) })
+	t.Cleanup(func() { _ = workspacefs.ForgetWorkspace(workspace) })
 
 	service := NewService(workspace, repoDir)
 	t.Cleanup(service.Close)
@@ -313,7 +315,7 @@ func TestMaybeCreateTimedDoesNotPolluteWorkspaceBeforeForWorkspaceAt(t *testing.
 	if _, err := os.Stat(filepath.Join(workspace, ".denova", "changes")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("MaybeCreateTimed created unexpected workspace-local .denova/changes: %v", err)
 	}
-	if _, err := workspacechange.ForWorkspaceAt(workspace, stateRoot); err != nil {
+	if _, err := workspacefs.ForWorkspaceAt(workspace, stateRoot); err != nil {
 		t.Fatalf("ForWorkspaceAt failed after MaybeCreateTimed: %v", err)
 	}
 }

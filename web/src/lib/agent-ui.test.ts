@@ -259,12 +259,7 @@ describe('agent-ui', () => {
         writing_skill: 'draft',
         image_preset_id: 'preset-1',
         teller_id: 'teller-1',
-        review_feedback: [
-          {
-            review_thread_id: 'review-1',
-            comment_ids: ['comment-1', 'comment-1', 'comment-2'],
-          },
-        ],
+        comment_ids: ['comment-1', 'comment-1', 'comment-2'],
       }),
     ).toEqual({
       references: ['chapters/a.md'],
@@ -276,55 +271,24 @@ describe('agent-ui', () => {
       writing_skill: 'draft',
       image_preset_id: 'preset-1',
       teller_id: 'teller-1',
-      review_feedback: [
-        {
-          review_thread_id: 'review-1',
-          comment_ids: ['comment-1', 'comment-2'],
-        },
-      ],
+      comment_ids: ['comment-1', 'comment-2'],
     })
   })
 
-  it('保留正文审阅来源并去重评论 ID', () => {
+  it('去重并裁剪扁平 comment_ids', () => {
     expect(
       buildAgentChatRequestBody({
-        review_feedback: [
-          {
-            source: 'document',
-            review_thread_id: 'document-review-1',
-            comment_ids: ['comment-1', 'comment-1', 'comment-2'],
-          },
-        ],
-      }).review_feedback,
-    ).toEqual([
-      {
-        source: 'document',
-        review_thread_id: 'document-review-1',
-        comment_ids: ['comment-1', 'comment-2'],
-      },
-    ])
+        comment_ids: [' comment-1 ', '', 'comment-1', 'comment-2'],
+      }).comment_ids,
+    ).toEqual(['comment-1', 'comment-2'])
   })
 
-  it('同时保留正文与 Diff 审阅来源', () => {
+  it('空 comment_ids 不序列化冗余字段', () => {
     expect(
       buildAgentChatRequestBody({
-        review_feedback: [
-          { review_thread_id: 'diff-review-1', comment_ids: ['diff-comment'] },
-          {
-            source: 'document',
-            review_thread_id: 'document-review-1',
-            comment_ids: ['document-comment'],
-          },
-        ],
-      }).review_feedback,
-    ).toEqual([
-      { review_thread_id: 'diff-review-1', comment_ids: ['diff-comment'] },
-      {
-        source: 'document',
-        review_thread_id: 'document-review-1',
-        comment_ids: ['document-comment'],
-      },
-    ])
+        comment_ids: [' ', ''],
+      }).comment_ids,
+    ).toBeUndefined()
   })
 
   it('通过唯一 view 模块将 AgentUIMessage parts 转为展示模型', () => {
@@ -989,6 +953,34 @@ describe('agent-ui', () => {
       'segment-thinking-2',
       'segment-text-2',
     ])
+  })
+
+  it('merges a keyed live text segment with an unkeyed canonical assistant message in the same run', () => {
+    const messages = normalizeAgentUIMessages([
+      {
+        id: 'canonical-1',
+        role: 'assistant',
+        metadata: { run_id: 'run-1', display_phase: 'final' },
+        parts: [
+          { type: 'reasoning', text: 'Final reasoning', state: 'done' },
+          { type: 'text', text: 'Final answer.', state: 'done' },
+        ],
+      },
+      {
+        id: 'live-1',
+        role: 'assistant',
+        metadata: { run_id: 'run-1' },
+        parts: [
+          { type: 'reasoning', text: 'Final reasoning', providerMetadata: { agent: { run_id: 'run-1', display_segment_id: 'run-1-display-001-thinking' } } },
+          { type: 'text', text: 'Final answer.', providerMetadata: { agent: { run_id: 'run-1', display_segment_id: 'run-1-display-002-assistant' } } },
+        ],
+      },
+    ] as AgentUIMessage[])
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0].parts).toHaveLength(2)
+    expect(messages[0].parts[0]).toMatchObject({ type: 'reasoning', text: 'Final reasoning' })
+    expect(messages[0].parts[1]).toMatchObject({ type: 'text', text: 'Final answer.' })
   })
 })
 

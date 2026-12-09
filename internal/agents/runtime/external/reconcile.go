@@ -3,26 +3,24 @@ package external
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
 
-	"denova/config"
 	externaljournal "denova/internal/agents/runtime/external/journal"
 	"denova/internal/agents/session"
-	agenttool "denova/internal/agents/tool"
-	"denova/internal/agents/toolruntime"
-	producttools "denova/internal/agents/tools"
-	workspacechange "denova/internal/workspace/change"
 
-	agentschema "github.com/alfredxw/denova/agent/schema"
-	sdktool "github.com/alfredxw/denova/agent/tool"
+	agenttool "github.com/alfredxw/denova/agent/tool"
 )
 
-// Reconcile reads original domain receipts for abandoned operations. It never
-// invokes a tool or treats a missing receipt as evidence that a write failed.
-// Call after Recover, under product admission, before preparing new history.
+// hostToolResultUnknown records uncertainty for interrupted host mutations
+// whose completion was not persisted in the canonical session journal before
+// crash or cancellation, consistent with nativeResultUnknown.
+const hostToolResultUnknown = agenttool.UnknownToolEffectResult
+
+// Reconcile resolves abandoned tool calls without replaying any tool so
+// interrupted sessions never lock up. Call after Recover, under product
+// admission, before preparing new history.
 func Reconcile(ctx context.Context, sess *session.Session, workspace, stateRoot string) error {
+	_, _ = workspace, stateRoot
 	type pending struct {
 		operation string
 		revision  uint64
@@ -62,25 +60,15 @@ func Reconcile(ctx context.Context, sess *session.Session, workspace, stateRoot 
 		case externaljournal.ReadOnly:
 			finished.Result = "The previous read was interrupted before its result was saved. Request a fresh read if this information is still needed."
 		case externaljournal.ReceiptVerifiable:
-			recovered, ok, err := reconcileWorkspaceWrite(ctx, sess, workspace, stateRoot, call.operation, call.started)
-			if err != nil {
-				return err
-			}
-			if ok {
-				finished = recovered
-			} else {
-				finished.Result = sdktool.UnknownToolEffectResult
-			}
+			finished.Result = hostToolResultUnknown
 		case externaljournal.NonReplayable:
 			if strings.HasPrefix(call.started.Tool, "native/") {
-				// The engine owns these external actions. Recovery records uncertainty
-				// for the next model turn; it never replays or fabricates a domain receipt.
 				finished.Result = nativeResultUnknown
 			} else {
-				finished.Result = sdktool.UnknownToolEffectResult
+				finished.Result = hostToolResultUnknown
 			}
 		default:
-			finished.Result = sdktool.UnknownToolEffectResult
+			finished.Result = hostToolResultUnknown
 		}
 		record, err := externaljournal.NewRecord(externaljournal.ToolFinished, call.operation, call.revision, finished)
 		if err != nil {
@@ -107,60 +95,4 @@ func Reconcile(ctx context.Context, sess *session.Session, workspace, stateRoot 
 		}
 	}
 	return nil
-}
-
-func reconcileWorkspaceWrite(ctx context.Context, sess *session.Session, workspace, stateRoot, operationID string, started externaljournal.StartedTool) (externaljournal.FinishedTool, bool, error) {
-	if (started.Tool != "write" && started.Tool != "edit") || strings.TrimSpace(workspace) == "" {
-		return externaljournal.FinishedTool{}, false, nil
-	}
-	changes, err := workspacechange.ForWorkspaceAt(workspace, stateRoot)
-	if err != nil {
-		return externaljournal.FinishedTool{}, false, err
-	}
-	group, err := changes.GetGroup(ctx, operationID)
-	if err != nil {
-		var domainErr *workspacechange.Error
-		if errors.As(err, &domainErr) && domainErr.Code == workspacechange.ErrorCodeNotFound {
-			return externaljournal.FinishedTool{}, false, nil
-		}
-		return externaljournal.FinishedTool{}, false, err
-	}
-	var matches []workspacechange.ChangeSet
-	for _, change := range group.ChangeSets {
-		if change.ToolCallID == started.ExecutionID && change.RunID == operationID && change.SessionID == sess.ID {
-			matches = append(matches, change)
-		}
-	}
-	// write/edit commit one change set per invocation. An ambiguous or
-	// partial multi-action receipt cannot establish a completed tool.
-	if len(matches) != 1 || matches[0].ApplyState != workspacechange.ApplyStateApplied {
-		return externaljournal.FinishedTool{}, false, nil
-	}
-	finished, err := recoveredWrite(started, matches[0])
-	if err != nil {
-		return externaljournal.FinishedTool{}, false, err
-	}
-	return finished, true, nil
-}
-
-func recoveredWrite(started externaljournal.StartedTool, change workspacechange.ChangeSet) (externaljournal.FinishedTool, error) {
-	body, err := workspacechange.MarshalToolReceipt(change)
-	if err != nil {
-		return externaljournal.FinishedTool{}, err
-	}
-	effect, present, err := toolruntime.AgentToolMutationEffect(agenttool.ExecutionRecord{
-		ToolName: started.Tool, ExecutionID: started.ExecutionID, Status: "success", Target: change.Path,
-		ChangeGroupID: change.GroupID, ReviewThreadID: change.ReviewThreadID, ChangeSetID: change.ID,
-		BaseRevision: change.BaseRevision, Revision: change.Revision, ReviewStatus: change.ReviewStatus, ApplyState: change.ApplyState,
-		MutationReceiptSchema: workspacechange.ToolResultSchema,
-		Descriptor:            producttools.WorkspaceWriteDescriptor(sdktool.ToolSourceWrite, config.AgentToolWorkspaceWrite, sdktool.ToolRecoveryReconcilable),
-	})
-	if err != nil {
-		return externaljournal.FinishedTool{}, err
-	}
-	if !present {
-		return externaljournal.FinishedTool{}, fmt.Errorf("recovered %s receipt has no committed mutation", started.Tool)
-	}
-	receipt := &externaljournal.ToolReceipt{Details: json.RawMessage(body), Effects: []agentschema.Effect{effect}}
-	return externaljournal.FinishedTool{ExecutionID: started.ExecutionID, Success: true, Result: workspacechange.ToolReceiptForModel(started.Tool, body), Receipt: receipt}, nil
 }

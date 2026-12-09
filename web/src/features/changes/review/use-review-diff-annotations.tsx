@@ -160,6 +160,18 @@ export function useReviewDiffAnnotations({ identity, files, comments, busy, onCr
   }, [draftStore, identity])
 
   const filesByPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files])
+  const indexCache = useMemo(() => {
+    const cache = new Map<string, Utf8OffsetIndex>()
+    return (path: string, side: 'before' | 'after', text: string) => {
+      const key = `${path}:${side}`
+      let idx = cache.get(key)
+      if (!idx) {
+        idx = new Utf8OffsetIndex(text)
+        cache.set(key, idx)
+      }
+      return idx
+    }
+  }, [files])
   const resolvedByPath = useMemo(() => new Map(files.map((file) => [
     file.path,
     resolveCommentThreads(file, commentsForFile(file, comments)),
@@ -171,7 +183,7 @@ export function useReviewDiffAnnotations({ identity, files, comments, busy, onCr
       const annotations: DiffLineAnnotation<ReviewDiffAnnotation>[] = []
       const resolved = resolvedByPath.get(file.path)
       for (const thread of resolved?.threads ?? []) {
-        const index = new Utf8OffsetIndex(thread.side === 'before' ? file.before_content : file.after_content)
+        const index = indexCache(file.path, thread.side, thread.side === 'before' ? file.before_content : file.after_content)
         annotations.push({
           side: thread.side === 'before' ? 'deletions' : 'additions',
           lineNumber: index.positionAtByteOffset(thread.end || thread.start).lineNumber,
@@ -203,7 +215,7 @@ export function useReviewDiffAnnotations({ identity, files, comments, busy, onCr
       if (annotations.length) result.set(file.path, annotations)
     }
     return result
-  }, [drafts, files, resolvedByPath])
+  }, [drafts, files, indexCache, resolvedByPath])
 
   const annotationRevisionByPath = useMemo(() => {
     const result = new Map<string, string>()
@@ -296,7 +308,7 @@ export function useReviewDiffAnnotations({ identity, files, comments, busy, onCr
     }
     if (metadata.kind === 'thread') {
       const thread = metadata.thread
-      const index = new Utf8OffsetIndex(thread.side === 'before' ? file.before_content : file.after_content)
+      const index = indexCache(file.path, thread.side, thread.side === 'before' ? file.before_content : file.after_content)
       return (
         <InlineCommentThread
           comments={thread.comments}
@@ -311,7 +323,7 @@ export function useReviewDiffAnnotations({ identity, files, comments, busy, onCr
     }
     const draft = draftsRef.current.find((candidate) => candidate.key === metadata.key)
     if (!draft) return null
-    const index = new Utf8OffsetIndex(draft.side === 'before' ? file.before_content : file.after_content)
+    const index = indexCache(file.path, draft.side, draft.side === 'before' ? file.before_content : file.after_content)
     return (
       <DraftCommentAnnotation
         draftKey={metadata.key}
@@ -323,7 +335,7 @@ export function useReviewDiffAnnotations({ identity, files, comments, busy, onCr
         onCancel={removeDraft}
       />
     )
-  }, [busy, draftStore, handleEditingChange, onDelete, onUpdate, removeDraft, submitDraft, t])
+  }, [busy, draftStore, handleEditingChange, indexCache, onDelete, onUpdate, removeDraft, submitDraft, t])
 
   const draftPaths = useMemo(() => new Set(drafts.map((draft) => draft.path)), [drafts])
 
@@ -337,11 +349,11 @@ export function useReviewDiffAnnotations({ identity, files, comments, busy, onCr
   }
 }
 
-/** Maps each cumulative snapshot side back to the ChangeSet that owns it. */
-export function reviewCommentTarget(file: ReviewThreadFile, side: 'before' | 'after'): Pick<CreateWorkspaceChangeCommentRequest, 'group_id' | 'change_set_id'> {
+/** Maps each snapshot diff side to its comment target identity. */
+export function reviewCommentTarget(file: ReviewThreadFile, side: 'before' | 'after'): Pick<CreateWorkspaceChangeCommentRequest, 'group_id' | 'change_set_id' | 'path'> {
   return side === 'before'
-    ? { group_id: file.base_group_id, change_set_id: file.base_change_set_id }
-    : { group_id: file.latest_group_id, change_set_id: file.latest_change_set_id }
+    ? { group_id: file.base_group_id, change_set_id: file.base_change_set_id, path: file.path }
+    : { group_id: file.latest_group_id, change_set_id: file.latest_change_set_id, path: file.path }
 }
 
 /** Converts CodeView's whole-line selection to the ledger's UTF-8 byte anchor. */
@@ -420,7 +432,8 @@ function resolveCommentAnchor(file: DiffFileDocument, comment: WorkspaceChangeCo
 
 function commentsForFile(file: ReviewThreadFile, comments: readonly WorkspaceChangeComment[]): WorkspaceChangeComment[] {
   return comments.filter((comment) => {
-    if (comment.change_set_id) return file.change_set_ids.includes(comment.change_set_id)
+    if (comment.review_path) return comment.review_path === file.path
+    if (comment.change_set_id) return comment.change_set_id === file.path || file.change_set_ids.includes(comment.change_set_id)
     const revision = comment.anchor?.revision
     return Boolean(revision && (revision === file.base_revision || revision === file.revision))
   })

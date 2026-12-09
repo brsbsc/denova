@@ -42,14 +42,8 @@ func TestDisplayEventRecorderKeepsInterleavedSubAgentTextInStableSegments(t *tes
 	if eventDataString(bThinking1, displaySegmentIDEventKey) == "" || eventDataString(bThinking1, displaySegmentIDEventKey) != eventDataString(bThinking2, displaySegmentIDEventKey) {
 		t.Fatalf("child B thinking segment IDs = %q, %q", eventDataString(bThinking1, displaySegmentIDEventKey), eventDataString(bThinking2, displaySegmentIDEventKey))
 	}
-	thinkingBySession := map[string]string{}
-	for _, entry := range sess.History() {
-		if entry.SubAgent && entry.Role == "thinking" {
-			thinkingBySession[entry.SubAgentSessionID] = entry.Content
-		}
-	}
-	if thinkingBySession["child-a"] != "A thinks again" || thinkingBySession["child-b"] != "B thinks again" {
-		t.Fatalf("live subagent thinking was not durable before an assistant segment: %#v", thinkingBySession)
+	if len(sess.History()) != 0 {
+		t.Fatalf("streaming thinking deltas should stay buffered until step settlement, got %#v", sess.History())
 	}
 
 	aAssistant1 := eventData("child-a", "A answer ")
@@ -98,35 +92,6 @@ func TestDisplayEventRecorderKeepsInterleavedSubAgentTextInStableSegments(t *tes
 			if got[sessionID][role] != content {
 				t.Fatalf("session %s %s = %q, want %q", sessionID, role, got[sessionID][role], content)
 			}
-		}
-	}
-}
-
-func TestDisplayEventRecorderStampsEachDeltaWithItsUTF16SegmentOffset(t *testing.T) {
-	store, err := session.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess, err := store.GetOrCreate("segment-offsets")
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorder := newDisplayEventRecorder(agentconversation.NewSessionConversation(sess), displayEventRecorderOptions{})
-	record := func(eventType, content string) any {
-		data := agentEventMetadata{RunID: "run-1", AgentKind: "ide", AgentName: "root", RootAgentName: "root"}.appendTo(map[string]any{"content": content})
-		recorder.Record(agentrun.Event{Type: eventType, Data: data})
-		return data[agentrun.DisplaySegmentOffsetKey]
-	}
-	// The web client measures strings in UTF-16 code units: the emoji is two.
-	for index, want := range []int{0, 2, 5} {
-		if got := record("thinking", []string{"思考", "a😀", "b"}[index]); got != want {
-			t.Fatalf("thinking delta %d offset = %v, want %d", index, got, want)
-		}
-	}
-	// A new segment starts counting again.
-	for index, want := range []int{0, 3} {
-		if got := record("chunk", []string{"正文一", "二"}[index]); got != want {
-			t.Fatalf("assistant delta %d offset = %v, want %d", index, got, want)
 		}
 	}
 }

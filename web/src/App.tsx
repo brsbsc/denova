@@ -8,9 +8,8 @@ import { applyFontSettings, fontSettingsFromEffective } from '@/features/setting
 import { SoftwareUpdateMonitor } from '@/features/updates/SoftwareUpdateMonitor'
 import { AnalyticsNotice } from '@/features/analytics/AnalyticsPreferences'
 import { useAnalyticsActivity } from '@/features/analytics/use-analytics-activity'
-import { getProjectLoreItems, importCharacterCard, previewCharacterCard, setProjectChapterConfirmed, switchWorkspace, type CharacterCardImportResult, type CharacterCardPreview, type ImportDuplicatePreview, type ImportDuplicateReviewEntry, type LoreItem, type TextSelection, type WorkspaceSearchResult } from '@/lib/api'
+import { deleteBookChapter, getProjectLoreItems, importCharacterCard, insertBookChapter, previewCharacterCard, setProjectChapterConfirmed, switchWorkspace, type CharacterCardImportResult, type CharacterCardPreview, type ImportDuplicatePreview, type ImportDuplicateReviewEntry, type LoreItem, type ManuscriptInsertInput, type ManuscriptMutationResult, type ManuscriptRenumberPreview, type TextSelection, type WorkspaceSearchResult } from '@/lib/api'
 import { APIError, withErrorLogID } from '@/lib/api-client'
-import { CommandPalette } from '@/components/common/command-palette'
 import { useWorkspace } from '@/hooks/useWorkspace'
 import { useWorkspaceHotkeys } from '@/hooks/use-workspace-hotkeys'
 import { isSharedWorkspaceMode, useWorkspaceStore, workspaceModeRequiresBook, type RightPanel, type WorkspaceMode } from '@/stores/workspace-store'
@@ -36,6 +35,15 @@ import {
 } from '@/components/workbench/TabController'
 import type { AgentSubAgentSessionTarget } from '@/components/Chat/AgentSubAgentSessionPanel'
 import { ModeRouter } from '@/components/workbench/ModeRouter'
+import {
+  EMPTY_REFERENCE_PANE_STATE,
+  currentReferenceTarget,
+  remapReferencePanePaths,
+  rewriteReferencePanePaths,
+  type WritingReferencePaneState,
+} from '@/components/workbench/reference-pane-state'
+import { isManuscriptPathWithin, remapManuscriptPath } from '@/components/workbench/outline/manuscript-paths'
+import { useWritingReferencePane } from '@/components/workbench/use-writing-reference-pane'
 import type { EditorFlushHandler } from '@/components/Editor/useEditorDraftPersistence'
 import {
   CharacterCardImportDialog,
@@ -85,6 +93,7 @@ function App() {
   }, [])
   const [openTabs, setOpenTabs] = useState<Tab[]>([])
   const [activeTabKey, setActiveTabKey] = useState<string | null>(null)
+  const [referencePaneState, setReferencePaneState] = useState<WritingReferencePaneState>(EMPTY_REFERENCE_PANE_STATE)
   const [maxOpenTabs, setMaxOpenTabs] = useState<number>(MAX_OPEN_TABS_FALLBACK)
   const [editorAutoSaveEnabled, setEditorAutoSaveEnabled] = useState(AUTO_SAVE_ENABLED_FALLBACK)
   const [editorAutoSaveDelayMs, setEditorAutoSaveDelayMs] = useState(AUTO_SAVE_DELAY_FALLBACK_MS)
@@ -141,7 +150,6 @@ function App() {
   const editorFlushHandlerRef = useRef<EditorFlushHandler | null>(null)
 
   const rightPanel = useWorkspaceStore((state) => state.rightPanel)
-  const commandOpen = useWorkspaceStore((state) => state.commandOpen)
   const mode = useWorkspaceStore((state) => state.mode)
   const setRightPanel = useWorkspaceStore((state) => state.setRightPanel)
   const setCommandOpen = useWorkspaceStore((state) => state.setCommandOpen)
@@ -159,10 +167,17 @@ function App() {
     setLastCreationRoute(contentMode)
   }, [mode])
 
-  const retainedFilePaths = useMemo(() => openTabs.flatMap(tab => tab.kind === 'file' ? [tab.path] : []), [openTabs])
+  const retainedFilePaths = useMemo(() => {
+    const paths = openTabs.flatMap(tab => tab.kind === 'file' ? [tab.path] : [])
+    const refTarget = referencePaneState.open ? currentReferenceTarget(referencePaneState) : null
+    if (refTarget?.kind === 'file' && !paths.includes(refTarget.path)) {
+      paths.push(refTarget.path)
+    }
+    return paths
+  }, [openTabs, referencePaneState])
   const {
     tree, loading, selectedFile, fileDocument, fileDocuments, workspace, projectId, workspaceLoaded, summary, books, booksLoaded, bookSortMode,
-    selectFile, clearSelectedFile, saveFileDraft, createItem, deleteItem, renameItem, copyItem, moveItem,
+    selectFile, ensureFileDocument, clearSelectedFile, saveFileDraft, createItem, deleteItem, renameItem, copyItem, moveItem, applyManuscriptMutation, runWithDeferredFileEvents,
     refresh, refreshSummary, refreshAfterAgentFileChange, refreshAll, refreshBooks,
   } = useWorkspace({ retainedFilePaths })
   useAnalyticsActivity(settingsOpen || !analyticsReady, Boolean(selectedFile))
@@ -468,6 +483,67 @@ function App() {
     notifyProjectStructureChange()
   }, [createItem, notifyProjectStructureChange, notifyVersionChange])
 
+  const syncManuscriptMutationState = useCallback(async (mutation: Pick<ManuscriptMutationResult, 'deleted_path' | 'renames'>) => {
+    const { deleted_path: deletedPath, renames } = mutation
+    await applyManuscriptMutation(mutation)
+    setOpenTabs((prev) => dedupeTabs(prev.flatMap((tab): Tab[] => {
+      if (tab.kind !== 'file') return [tab]
+      if (deletedPath && isManuscriptPathWithin(deletedPath, tab.path)) return []
+      const mapped = remapManuscriptPath(tab.path, renames)
+      return [mapped === tab.path ? tab : { ...tab, path: mapped }]
+    })))
+    setActiveTabKey((current) => {
+      if (!current || !current.startsWith('file:')) return current
+      const path = current.slice('file:'.length)
+      if (deletedPath && isManuscriptPathWithin(deletedPath, path)) return null
+      const mapped = remapManuscriptPath(path, renames)
+      return mapped === path ? current : `file:${mapped}`
+    })
+    const currentChapterId = useWorkspaceStore.getState().selectedChapterId
+    if (currentChapterId) {
+      if (deletedPath && isManuscriptPathWithin(deletedPath, currentChapterId)) {
+        setSelectedChapterId(undefined)
+      } else {
+        const mapped = remapManuscriptPath(currentChapterId, renames)
+        if (mapped !== currentChapterId) setSelectedChapterId(mapped)
+      }
+    }
+    if (renames.length > 0) {
+      setReferencePaneState((current) => remapReferencePanePaths(current, renames))
+    }
+    notifyVersionChange()
+    notifyProjectStructureChange()
+  }, [applyManuscriptMutation, notifyProjectStructureChange, notifyVersionChange, setSelectedChapterId])
+
+  const handleInsertManuscriptItem = useCallback(async (input: ManuscriptInsertInput) => {
+    if (!projectId) throw new Error('A stable project identity is required for manuscript operations')
+    return runWithDeferredFileEvents(async () => {
+      if (!(await flushEditorDraft())) throw new Error(t('bookStructure.flushBeforeMutate'))
+      const result = await insertBookChapter(projectId, input)
+      await syncManuscriptMutationState(result)
+      return result
+    })
+  }, [flushEditorDraft, projectId, runWithDeferredFileEvents, syncManuscriptMutationState, t])
+
+  const handleDeleteManuscriptItem = useCallback(async (path: string, renumber: boolean) => {
+    if (!projectId) throw new Error('A stable project identity is required for manuscript operations')
+    return runWithDeferredFileEvents(async () => {
+      if ((renumber || (selectedFile !== null && isManuscriptPathWithin(path, selectedFile))) && !(await flushEditorDraft())) {
+        throw new Error(t('bookStructure.flushBeforeMutate'))
+      }
+      const result = await deleteBookChapter(projectId, path, renumber)
+      await syncManuscriptMutationState(result)
+      return result
+    })
+  }, [flushEditorDraft, projectId, runWithDeferredFileEvents, selectedFile, syncManuscriptMutationState, t])
+
+  const handleManuscriptRenumbered = useCallback(async (result: ManuscriptRenumberPreview) => {
+    await syncManuscriptMutationState({ renames: result.renames })
+    if (result.renames.length > 0) {
+      toast.success(t('bookStructure.renumberSuccess', { count: result.renames.length }))
+    }
+  }, [syncManuscriptMutationState, t])
+
   const handleDeleteItem = useCallback(async (path: string) => {
     if ((selectedFile === path || selectedFile?.startsWith(`${path}/`)) && !(await flushEditorDraft())) return
     await deleteItem(path)
@@ -487,6 +563,7 @@ function App() {
       if (tab.path.startsWith(`${path}/`)) return { ...tab, path: `${newPath}${tab.path.slice(path.length)}` }
       return tab
     })))
+    setReferencePaneState((current) => rewriteReferencePanePaths(current, path, newPath))
     notifyVersionChange()
     notifyProjectStructureChange()
   }, [flushEditorDraft, notifyProjectStructureChange, notifyVersionChange, renameItem, selectedFile])
@@ -506,6 +583,7 @@ function App() {
       if (tab.path.startsWith(`${from}/`)) return { ...tab, path: `${to}${tab.path.slice(from.length)}` }
       return tab
     })))
+    setReferencePaneState((current) => rewriteReferencePanePaths(current, from, to))
     notifyVersionChange()
     notifyProjectStructureChange()
   }, [flushEditorDraft, moveItem, notifyProjectStructureChange, notifyVersionChange, selectedFile])
@@ -529,6 +607,24 @@ function App() {
     setActiveTabKey(key)
     return true
   }, [activeTabKey, flushEditorDraft, limitTabs, selectFile, selectedFile, setSelectedChapterId])
+
+  const writingReferencePane = useWritingReferencePane({
+    projectId,
+    state: referencePaneState,
+    setState: setReferencePaneState,
+    summary,
+    selectedFile,
+    loreItems,
+    fileDocuments,
+    ensureFileDocument,
+    selectPrimaryFile: handleSelectFile,
+    outlineVisible: projectVisible,
+    setOutlineVisible: setProjectVisible,
+  })
+  const handleToggleProjectVisible = useCallback(() => {
+    writingReferencePane.clearAutoCollapsedOutline()
+    toggleProjectVisible()
+  }, [toggleProjectVisible, writingReferencePane])
 
   const handleOpenLoreTab = useCallback(async () => {
     const key = tabKey({ kind: 'lore' })
@@ -913,7 +1009,7 @@ function App() {
 
   useWorkspaceHotkeys({
     onSave: triggerSave,
-    onOpenCommand: () => setCommandOpen(true),
+    onOpenCommand: () => setCommandOpen(!useWorkspaceStore.getState().commandOpen),
     onOpenSearch: handleOpenGlobalSearch,
     onGenerate: continueWriting,
     onOpenDiff: handleOpenVersions,
@@ -923,6 +1019,9 @@ function App() {
         return
       }
       if (mode === 'ide') handleSetRightPanel(rightPanel ? null : 'ai')
+    },
+    onToggleReferencePane: () => {
+      if (mode === 'ide' && !settingsOpen) writingReferencePane.togglePane()
     },
   })
 
@@ -971,7 +1070,7 @@ function App() {
         onOpenWritingSubAgentSession={handleOpenWritingSubAgentSession}
         onSetMode={handleSetMode}
         onToggleActivityBarExpanded={toggleActivityBarExpanded}
-        onToggleProjectVisible={toggleProjectVisible}
+        onToggleProjectVisible={handleToggleProjectVisible}
         onSetRightPanel={handleSetRightPanel}
         onToggleSettings={toggleSettings}
         onCloseSettings={closeSettings}
@@ -991,6 +1090,10 @@ function App() {
         onReferenceFile={addReference}
         onCreateItem={handleCreateItem}
         onDeleteItem={handleDeleteItem}
+        onInsertManuscriptItem={handleInsertManuscriptItem}
+        onDeleteManuscriptItem={handleDeleteManuscriptItem}
+        onManuscriptRenumbered={handleManuscriptRenumbered}
+        onRunManuscriptMutation={runWithDeferredFileEvents}
         onRenameItem={handleRenameItem}
         onCopyItem={handleCopyItem}
         onMoveItem={handleMoveItem}
@@ -1008,26 +1111,19 @@ function App() {
         onLoreReferenceAdd={addLoreReference}
         onLoreReferenceRemove={removeLoreReference}
         onTextSelectionRemove={removeTextSelection}
-      />
-      <CommandPalette
-        open={commandOpen}
-        isStreaming={writingAgentConversation.isStreaming}
-        onOpenChange={setCommandOpen}
         onSave={triggerSave}
-        onOpenAgent={() => {
-          setMode('ide')
-          handleSetRightPanel('ai')
-        }}
-        onOpenVersions={handleOpenVersions}
-        onOpenSearch={handleOpenGlobalSearch}
         onContinueWriting={continueWriting}
-        onToggleRightPanel={() => {
-          if (mode === 'interactive') {
-            setInteractiveRightVisible((value) => !value)
-            return
-          }
-          if (mode === 'ide') handleSetRightPanel(rightPanel ? null : 'ai')
-        }}
+        onOpenGlobalSearch={handleOpenGlobalSearch}
+        onSnapshotCreated={() => setVersionRefreshSignal((value) => value + 1)}
+        referencePaneState={referencePaneState}
+        referenceFileLoadStatus={writingReferencePane.fileLoadStatus}
+        onToggleReferencePane={writingReferencePane.togglePane}
+        onOpenReferenceTarget={writingReferencePane.openTarget}
+        onNavigateReferenceHistory={writingReferencePane.navigateHistory}
+        onSwapReferenceWithPrimary={writingReferencePane.swapWithPrimary}
+        onCloseReferencePane={writingReferencePane.closePane}
+        onRetryReferenceFile={writingReferencePane.retryFileLoad}
+        onRegisterWritingCenterWidthGetter={writingReferencePane.registerCenterWidthGetter}
       />
       <CharacterCardImportDialog
         open={characterCardDialogOpen}

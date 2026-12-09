@@ -56,21 +56,6 @@ func (s *Service) CheckTriggers(ctx context.Context, id string) ([]automation.Tr
 	return items, err
 }
 
-func (s *Service) CheckTriggersAfterWorkspaceMutation(ctx context.Context, source string, paths []string) {
-	_ = ctx // Request cancellation must not own process background trigger work.
-	workspace := strings.TrimSpace(s.host.CurrentWorkspace())
-	if workspace == "" {
-		return
-	}
-	snap, operation, err := s.acquireTargetRuntime(context.Background(), automation.ExecutionTarget{Kind: automation.TargetKindWorkspace, Workspace: workspace})
-	if err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("[automation-trigger] mutation check admission failed source=%s workspace=%q err=%v", source, workspace, err))
-		return
-	}
-	defer operation.Release()
-	s.checkTriggersAfterWorkspaceMutation(ctx, snap, source, paths)
-}
-
 // CheckTriggersAfterProjectMutation evaluates content triggers for one stable
 // Project without consulting the foreground Book.
 func (s *Service) CheckTriggersAfterProjectMutation(ctx context.Context, projectID, source string, paths []string) {

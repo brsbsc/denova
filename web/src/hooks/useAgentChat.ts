@@ -511,11 +511,7 @@ export function useAgentChat(options: ChatOptions = {}) {
         writing_skill: sendOptions.writingSkill,
         image_preset_id: sendOptions.imagePresetId,
         teller_id: sendOptions.tellerId,
-        review_feedback: sendOptions.reviewFeedback?.map((feedback) => ({
-          source: feedback.source,
-          review_thread_id: feedback.reviewThreadId,
-          comment_ids: feedback.commentIds,
-        })),
+        comment_ids: sendOptions.reviewFeedback?.flatMap((feedback) => feedback.commentIds),
         attachments: attachmentUploads,
       } as Parameters<typeof buildAgentChatRequestBody>[0] & {
         message: string
@@ -976,6 +972,7 @@ export function useAgentChat(options: ChatOptions = {}) {
 function writingTaskStatus(value: unknown): WritingTaskStatus | undefined {
   switch (value) {
     case 'running':
+    case 'suspended':
     case 'done':
     case 'aborted':
     case 'error':

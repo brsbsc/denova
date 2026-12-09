@@ -4,7 +4,7 @@ import (
 	"context"
 	"denova/internal/app/resourceexchange"
 	"denova/internal/platform"
-	workspacechange "denova/internal/workspace/change"
+	workspacefs "denova/internal/workspace/fs"
 	"fmt"
 )
 
@@ -33,9 +33,9 @@ func (a *App) ApplyResourcePlan(ctx context.Context, id string) (resourceexchang
 		return a.applyIdleResourcePlan(ctx, service, id)
 	}
 	var result resourceexchange.Installation
-	_, err = a.WithProjectChangeMutation(ctx, plan.Installation.ProjectID, func(changes *workspacechange.Service) (WorkspaceChangeMutationHooks, error) {
-		applyErr := changes.WithExclusiveWorkspace(ctx, func() error { var err error; result, err = a.applyIdleResourcePlan(ctx, service, id); return err })
-		return WorkspaceChangeMutationHooks{ScheduleAutoVersion: applyErr == nil}, applyErr
+	_, err = a.WithProjectFSMutation(ctx, plan.Installation.ProjectID, func(fsSvc *workspacefs.Service) (WorkspaceMutationHooks, error) {
+		applyErr := fsSvc.WithWriteLock(ctx, func() error { var err error; result, err = a.applyIdleResourcePlan(ctx, service, id); return err })
+		return WorkspaceMutationHooks{ScheduleAutoVersion: applyErr == nil}, applyErr
 	})
 	return result, err
 }
@@ -79,13 +79,6 @@ func (a *App) applyIdleResourcePlan(ctx context.Context, service *resourceexchan
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	for task := range a.workspaceTasks {
-		select {
-		case <-task.Done():
-		default:
-			return resourceexchange.Installation{}, resourceexchange.ErrResourcesBusy
-		}
-	}
-	for task := range a.projectTasks {
 		select {
 		case <-task.Done():
 		default:

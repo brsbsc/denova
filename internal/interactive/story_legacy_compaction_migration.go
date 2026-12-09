@@ -302,9 +302,13 @@ func reconnectReleasedStoryBranches(meta map[string]any, removed, resolved map[s
 }
 
 func (s *Store) backupReleasedStoryCompactionJournal(sourcePath string) (string, error) {
-	backupRoot := filepath.Join(s.storyDir(), "migrations", legacyStoryCompactionMigrationName)
+	return s.backupStoryMigrationJournal(sourcePath, legacyStoryCompactionMigrationName)
+}
+
+func (s *Store) backupStoryMigrationJournal(sourcePath, migrationName string) (string, error) {
+	backupRoot := filepath.Join(s.storyDir(), "migrations", migrationName)
 	if dataRoot := strings.TrimSpace(s.novaDir); dataRoot != "" {
-		backupRoot = filepath.Join(dataRoot, "backups", legacyStoryCompactionMigrationName)
+		backupRoot = filepath.Join(dataRoot, "backups", migrationName)
 	}
 	if err := os.MkdirAll(backupRoot, 0o700); err != nil {
 		return "", err

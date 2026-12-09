@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	agentcontext "denova/internal/agents/context"
-	"denova/internal/agents/prompts"
-	agentrun "denova/internal/agents/run"
 	"denova/internal/agents/session"
 	"denova/internal/book"
 )
@@ -29,7 +27,7 @@ func TestParseWriteLoreItemsToolResultReturnsChangedIDs(t *testing.T) {
 }
 
 func TestTurnInputProjectionDoesNotInjectImagePresetContext(t *testing.T) {
-	composition, assembled := assembleTurnForTest(t, ChatRequest{
+	_, assembled := assembleTurnForTest(t, ChatRequest{
 		Message:       "给当前章节生成插画",
 		ImagePresetID: "realistic",
 		ImagePreset: ImagePresetContext{
@@ -43,9 +41,10 @@ func TestTurnInputProjectionDoesNotInjectImagePresetContext(t *testing.T) {
 	if strings.Contains(modelMessage, "真实光影和摄影感") || strings.Contains(modelMessage, "图像方案预设") {
 		t.Fatalf("image preset should not be injected into turn message:\n%s", modelMessage)
 	}
-	contextLog := contextBuildLogFromAssembly(agentrun.DefaultLoopPolicy().ContextLedger, composition.OriginalMessage, assembled.Context)
-	if strings.Contains(contextLog.String(), "图像方案预设") {
-		t.Fatalf("context log should not record image preset as turn context:\n%s", contextLog.String())
+	for _, fragment := range assembled.Context.Fragments {
+		if strings.Contains(fragment.Title, "图像方案预设") || strings.Contains(fragment.Content, "图像方案预设") {
+			t.Fatalf("assembled fragments should not include image preset: %#v", fragment)
+		}
 	}
 }
 
@@ -127,53 +126,6 @@ func TestTurnContextBoundaryEmphasizesCurrentRequest(t *testing.T) {
 	}
 }
 
-func TestStyleRulesSystemInstructionEmitsSceneAndStyles(t *testing.T) {
-	got := styleRulesSystemInstruction([]prompts.StyleRule{
-		{Global: true, StyleReferences: []prompts.StyleReference{{Name: "默认克制", Path: "/tmp/.denova/styles/global.md", DisplayPath: ".denova/styles/global.md"}}},
-		{Scene: "激烈打斗", StyleReferences: []prompts.StyleReference{{Name: "克制细腻", Description: "短句留白", Path: "/tmp/.denova/styles/restraint.md", DisplayPath: ".denova/styles/restraint.md"}}, StyleContents: []string{"短句留白", "强冲突快节奏"}},
-		{Scene: "日常对话", StyleContents: []string{"温吞对白"}},
-		{Scene: "", StyleContents: []string{"无效内容"}},     // 应被跳过
-		{Scene: "空风格", StyleContents: []string{"", " "}}, // 空内容应被跳过
-	})
-
-	assertContains(t, got, "## Prose Style References")
-	assertContains(t, got, "Global prose-style references: apply to all prose generation by default")
-	assertContains(t, got, "name: 默认克制")
-	assertContains(t, got, "Scene: 激烈打斗")
-	assertContains(t, got, "短句留白")
-	assertContains(t, got, "强冲突快节奏")
-	assertContains(t, got, "name: 克制细腻")
-	assertContains(t, got, "path: /tmp/.denova/styles/restraint.md")
-	assertContains(t, got, "Scene: 日常对话")
-	assertContains(t, got, "温吞对白")
-	assertContains(t, got, "Global references apply to all prose generation by default")
-	assertContains(t, got, "Before writing an interactive-story turn")
-	assertContains(t, got, "use read to load every global reference path")
-	assertContains(t, got, "Choose scene-specific references only when they closely match")
-	assertContains(t, got, "do not force a match")
-	assertContains(t, got, "Ignore these references for brainstorming")
-	assertContains(t, got, "read")
-	if strings.Contains(got, "无效内容") {
-		t.Fatalf("空 scene 的规则应被跳过，但仍包含无效内容：\n%s", got)
-	}
-}
-
-func TestBoundedStyleRulesBoundsReferenceIndex(t *testing.T) {
-	got := boundedStyleRules([]prompts.StyleRule{{
-		Scene: "日常对话",
-		StyleReferences: []prompts.StyleReference{
-			{Name: "短", Path: "/tmp/.denova/styles/short.md", DisplayPath: ".denova/styles/short.md"},
-			{Name: strings.Repeat("长", 100), Description: strings.Repeat("风", 100), Path: "/tmp/.denova/styles/long.md", DisplayPath: ".denova/styles/long.md"},
-		},
-	}}, 120)
-	if len(got) != 1 || len(got[0].StyleReferences) != 1 {
-		t.Fatalf("bounded refs = %#v, want only first ref", got)
-	}
-	if got[0].StyleReferences[0].Name != "短" {
-		t.Fatalf("first ref mismatch: %#v", got[0].StyleReferences[0])
-	}
-}
-
 func TestBuildInterruptedResumeMessageIncludesInterruptedContext(t *testing.T) {
 	got := buildInterruptedResumeMessage("继续", &session.Interruption{
 		UserMessage:      "写第一章",
@@ -186,6 +138,35 @@ func TestBuildInterruptedResumeMessageIncludesInterruptedContext(t *testing.T) {
 	assertContains(t, got, "写第一章")
 	assertContains(t, got, "已经写出的片段")
 	assertContains(t, got, "runner error")
+}
+
+func TestProjectTurnContextEmitsDeduplicatedStyleScenesWithoutMutatingSystemPrompt(t *testing.T) {
+	withScenes := projectTurnContextFragments(turnContextProjectionInput{
+		Request: ChatRequest{
+			Message:     "续写这一场",
+			StyleScenes: []string{" 激烈打斗 ", "悬疑推理", "激烈打斗", ""},
+		},
+	})
+	var found string
+	for _, fragment := range withScenes {
+		if fragment.ID == "turn_style_scenes" {
+			found = fragment.Content
+			break
+		}
+	}
+	if found == "" {
+		t.Fatalf("expected turn_style_scenes fragment, got %#v", withScenes)
+	}
+	assertContains(t, found, "激烈打斗, 悬疑推理")
+
+	withoutScenes := projectTurnContextFragments(turnContextProjectionInput{
+		Request: ChatRequest{Message: "续写这一场"},
+	})
+	for _, fragment := range withoutScenes {
+		if fragment.ID == "turn_style_scenes" {
+			t.Fatalf("unexpected turn_style_scenes fragment when StyleScenes is empty: %#v", fragment)
+		}
+	}
 }
 
 func TestShouldResumeInterruptedRequestOnlyMatchesExplicitContinue(t *testing.T) {

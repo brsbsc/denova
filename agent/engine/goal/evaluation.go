@@ -48,10 +48,12 @@ func (manager *standardManager) AfterRun(ctx context.Context, request GoalAfterR
 	if request.ModelRequest == nil || request.Final == nil || request.Final.Role != agentschema.Assistant || len(request.Final.ToolCalls) != 0 {
 		return GoalAfterRunDecision{}, errors.New("Goal evaluation requires the exact final model request and canonical assistant result")
 	}
-	// Keep the primary request's response cap. Providers that count reasoning
-	// toward it would otherwise spend a verdict-sized cap before writing any
-	// text; the verdict budget is enforced on the returned content instead.
-	fork := request.ModelRequest.Append(request.Final.Clone(), agentschema.UserMessage(goalEvaluationPrompt)).WithOptions(agentmodel.WithoutTools())
+	// Preserve both the primary request's tool schemas (so provider prompt-cache
+	// prefixes remain intact) and its response cap (so providers that count
+	// reasoning toward max_tokens do not exhaust a verdict-sized cap before
+	// writing text). Read-only enforcement and the verdict token budget are
+	// enforced on the returned content below.
+	fork := request.ModelRequest.Append(request.Final.Clone(), agentschema.UserMessage(goalEvaluationPrompt))
 	response, err := executeEvaluationFork(ctx, fork)
 	decision := evaluationMetadata(response)
 	if err != nil {

@@ -245,7 +245,7 @@ func (c *Client) startHeadless(ctx context.Context, input external.Input, host e
 	cmd.Env = isolatedEnv(c.env, attempt.home, auth)
 	attempt.diagnostic = &boundedBuffer{}
 	cmd.Stderr = attempt.diagnostic
-	configureProcess(cmd)
+	external.ConfigureProcess(cmd)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

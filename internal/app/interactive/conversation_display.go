@@ -122,82 +122,6 @@ func cloneDisplayToolPresentation(presentation *agenttool.ToolPresentation) *age
 	return &cloned
 }
 
-func (c *Conversation) DiscardDisplayEvents(ids []string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	selected := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
-	}
-	for index := range c.displayEvents {
-		if selected[c.displayEvents[index].ID] {
-			c.displayEvents[index].Status = "discarded"
-			if err := c.persistLastTurnDisplayEventLocked(c.displayEvents[index]); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (c *Conversation) AppendDisplayToolArgs(id, name, delta string) error {
-	if c == nil || delta == "" {
-		return nil
-	}
-	id = strings.TrimSpace(id)
-	name = strings.TrimSpace(name)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if index := findInteractiveDisplayToolEventIndex(c.displayEvents, id, name); index >= 0 {
-		c.displayEvents[index].Args += delta
-	}
-	return nil
-}
-
-func (c *Conversation) AppendDisplayEventContent(id, role, delta string) error {
-	if c == nil || delta == "" {
-		return nil
-	}
-	id = strings.TrimSpace(id)
-	role = strings.TrimSpace(role)
-	if id == "" || role == "" {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if index := findInteractiveDisplayEventIndex(c.displayEvents, id, role); index >= 0 {
-		c.displayEvents[index].Content += delta
-	}
-	return nil
-}
-
-// FlushDisplayEventContent persists the final streamed display tail at a part
-// boundary. The live event remains available from DisplayEventsSnapshot while
-// streaming, without forcing one full story-journal append per token.
-func (c *Conversation) FlushDisplayEventContent(id, role string) error {
-	if c == nil {
-		return nil
-	}
-	id = strings.TrimSpace(id)
-	role = strings.TrimSpace(role)
-	if id == "" || role == "" {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	index := findInteractiveDisplayEventIndex(c.displayEvents, id, role)
-	if index < 0 {
-		return nil
-	}
-	if c.lastTurn != nil {
-		persistedIndex := findInteractiveDisplayEventIndex(c.lastTurn.DisplayEvents, id, role)
-		if persistedIndex >= 0 && c.lastTurn.DisplayEvents[persistedIndex].Content == c.displayEvents[index].Content {
-			return nil
-		}
-	}
-	return c.persistLastTurnDisplayEventLocked(c.displayEvents[index])
-}
-
 func (c *Conversation) appendTokenUsageEvent(event session.DisplayEvent) error {
 	createdAt := ""
 	if !event.CreatedAt.IsZero() {
@@ -217,9 +141,10 @@ func (c *Conversation) appendTokenUsageEvent(event session.DisplayEvent) error {
 		CreatedAt:            createdAt,
 		RunID:                strings.TrimSpace(event.RunID),
 		AgentKind:            strings.TrimSpace(event.AgentKind),
-		PromptTokens:         event.PromptTokens,
-		CachedPromptTokens:   event.CachedPromptTokens,
-		UncachedPromptTokens: event.UncachedPromptTokens,
+		PromptTokens:           event.PromptTokens,
+		CachedPromptTokens:     event.CachedPromptTokens,
+		CacheWritePromptTokens: event.CacheWritePromptTokens,
+		UncachedPromptTokens:   event.UncachedPromptTokens,
 		CacheHitRate:         event.CacheHitRate,
 		CompletionTokens:     event.CompletionTokens,
 		ReasoningTokens:      event.ReasoningTokens,
@@ -242,9 +167,10 @@ func interactiveTokenUsageCalls(calls []session.TokenUsageCall) []interactive.To
 			FinishReason:         call.FinishReason,
 			RequestedTools:       append([]string(nil), call.RequestedTools...),
 			AfterTools:           append([]string(nil), call.AfterTools...),
-			PromptTokens:         call.PromptTokens,
-			CachedPromptTokens:   call.CachedPromptTokens,
-			UncachedPromptTokens: call.UncachedPromptTokens,
+			PromptTokens:           call.PromptTokens,
+			CachedPromptTokens:     call.CachedPromptTokens,
+			CacheWritePromptTokens: call.CacheWritePromptTokens,
+			UncachedPromptTokens:   call.UncachedPromptTokens,
 			CacheHitRate:         call.CacheHitRate,
 			CompletionTokens:     call.CompletionTokens,
 			ReasoningTokens:      call.ReasoningTokens,
@@ -252,25 +178,6 @@ func interactiveTokenUsageCalls(calls []session.TokenUsageCall) []interactive.To
 		})
 	}
 	return result
-}
-
-func (c *Conversation) UpdateDisplayToolStatus(id, name, status string) error {
-	if c == nil {
-		return nil
-	}
-	id = strings.TrimSpace(id)
-	name = strings.TrimSpace(name)
-	status = strings.TrimSpace(status)
-	if status == "" {
-		status = "success"
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if index := findInteractiveDisplayToolEventIndex(c.displayEvents, id, name); index >= 0 {
-		c.displayEvents[index].Status = status
-		return c.persistLastTurnDisplayEventLocked(c.displayEvents[index])
-	}
-	return nil
 }
 
 func (c *Conversation) UpdateDisplayToolResult(id, name, status, result string, presentation *agenttool.ToolPresentation) error {

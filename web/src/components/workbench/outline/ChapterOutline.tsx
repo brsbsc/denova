@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FileText } f
 import { useTranslation } from 'react-i18next'
 import { TooltipIconButton } from '@/components/common/tooltip-icon-button'
 import type { FileNode } from '@/hooks/useWorkspace'
-import type { ChapterStructure, ManuscriptNode, ChapterSummary, DocumentPreview } from '@/lib/api'
+import type { ChapterStructure, ChapterSummary, DocumentPreview, ManuscriptInsertInput, ManuscriptMutationResult, ManuscriptNode, ManuscriptPathRename } from '@/lib/api'
 import { BookSettingsShortcuts } from '@/components/workbench/BookSettingsShortcuts'
 import { flattenFileTree } from '@/components/workbench/workbench-utils'
 import {
@@ -18,6 +18,7 @@ import {
 } from './ManuscriptCreateDialog'
 import { OutlineFileActions, type OutlineFileMenuOperations } from './OutlineFileActions'
 import { ManuscriptStructureMenu } from './ManuscriptStructureMenu'
+import { remapManuscriptPath } from './manuscript-paths'
 
 export interface OutlineRevealRequest {
   path: string
@@ -39,12 +40,18 @@ interface ChapterOutlineProps {
   revealRequest?: OutlineRevealRequest | null
   onSelectFile: (path: string) => void | Promise<void>
   onOpenLoreTab?: () => void | Promise<boolean | void>
+  onOpenInReference?: (path: string) => void
   onReferenceFile?: (path: string) => void
   onRevealFile?: (path: string) => void | Promise<void>
   onRenameItem?: (path: string, newName: string) => Promise<void>
   onDeleteItem?: (path: string) => Promise<void>
+  onDeleteManuscriptItem?: (path: string, renumber: boolean) => Promise<ManuscriptMutationResult | void>
   onCopyItem?: (from: string, to: string) => Promise<void>
   onCreateItem?: (path: string, type: 'file' | 'dir') => Promise<void>
+  onInsertManuscriptItem?: (input: ManuscriptInsertInput) => Promise<ManuscriptMutationResult>
+  onRenumberChapters?: () => void
+  onExportTxt?: (initialTargetPath?: string) => void
+  manuscriptRenames?: { renames: readonly ManuscriptPathRename[]; nonce: number } | null
   onChangeStructure?: () => void
   onRequestBookSettingCreate?: (item: { path: string; title: string }) => void
   onSetChapterConfirmed: (path: string, confirmed: boolean) => void | Promise<void>
@@ -74,12 +81,18 @@ export function ChapterOutline({
   revealRequest,
   onSelectFile,
   onOpenLoreTab,
+  onOpenInReference,
   onReferenceFile,
   onRevealFile,
   onRenameItem,
   onDeleteItem,
+  onDeleteManuscriptItem,
   onCopyItem,
   onCreateItem,
+  onInsertManuscriptItem,
+  onRenumberChapters,
+  onExportTxt,
+  manuscriptRenames,
   onChangeStructure,
   onRequestBookSettingCreate,
   onSetChapterConfirmed,
@@ -89,6 +102,15 @@ export function ChapterOutline({
   const [collapsedVolumes, setCollapsedVolumes] = useState<Set<string>>(() => new Set())
   const [chapterPlanHistoryExpanded, setChapterPlanHistoryExpanded] = useState(false)
   const [createRequest, setCreateRequest] = useState<ManuscriptCreateRequest | null>(null)
+  useEffect(() => {
+    if (!manuscriptRenames?.renames.length) return
+    setCollapsedVolumes((previous) => {
+      if (previous.size === 0) return previous
+      const next = new Set<string>()
+      for (const key of previous) next.add(remapManuscriptPath(key, manuscriptRenames.renames))
+      return next
+    })
+  }, [manuscriptRenames])
   const volumes = useMemo(() => groupChaptersByVolume(chapters, t, manuscript, structure), [chapters, t, manuscript, structure])
   const containers = useMemo(() => {
     const all: ChapterOutlineVolume[] = []
@@ -134,24 +156,32 @@ export function ChapterOutline({
   const callbackRef = useRef({
     onSelectFile,
     onOpenLoreTab,
+    onOpenInReference,
     onReferenceFile,
     onRevealFile,
     onRenameItem,
     onDeleteItem,
+    onDeleteManuscriptItem,
     onCopyItem,
     onCreateItem,
+    onInsertManuscriptItem,
+    onExportTxt,
     onRequestBookSettingCreate,
     onSetChapterConfirmed,
   })
   callbackRef.current = {
     onSelectFile,
     onOpenLoreTab,
+    onOpenInReference,
     onReferenceFile,
     onRevealFile,
     onRenameItem,
     onDeleteItem,
+    onDeleteManuscriptItem,
     onCopyItem,
     onCreateItem,
+    onInsertManuscriptItem,
+    onExportTxt,
     onRequestBookSettingCreate,
     onSetChapterConfirmed,
   }
@@ -171,6 +201,9 @@ export function ChapterOutline({
   const handleSetChapterConfirmed = useCallback((path: string, confirmed: boolean) => {
     return callbackRef.current.onSetChapterConfirmed(path, confirmed)
   }, [])
+  const handleOpenInReference = useCallback((path: string) => {
+    callbackRef.current.onOpenInReference?.(path)
+  }, [])
   const handleReferenceFile = useCallback((path: string) => {
     callbackRef.current.onReferenceFile?.(path)
   }, [])
@@ -183,15 +216,38 @@ export function ChapterOutline({
   const handleDeleteItem = useCallback((path: string) => {
     return callbackRef.current.onDeleteItem?.(path) ?? Promise.resolve()
   }, [])
+  const handleDeleteManuscriptItem = useCallback(async (path: string, renumber: boolean) => {
+    const result = await callbackRef.current.onDeleteManuscriptItem?.(path, renumber)
+    if (result?.renames?.length) {
+      setCollapsedVolumes((previous) => {
+        if (previous.size === 0) return previous
+        const next = new Set<string>()
+        for (const key of previous) {
+          if (key === path || key.startsWith(`${path}/`)) continue
+          next.add(remapManuscriptPath(key, result.renames))
+        }
+        return next
+      })
+    }
+  }, [])
   const handleCopyItem = useCallback((from: string, to: string) => {
     return callbackRef.current.onCopyItem?.(from, to) ?? Promise.resolve()
   }, [])
   const handleCreateItem = useCallback((path: string, type: 'file' | 'dir') => {
     return callbackRef.current.onCreateItem?.(path, type) ?? Promise.resolve()
   }, [])
+  const handleInsertManuscriptItem = useCallback((input: ManuscriptInsertInput) => {
+    return callbackRef.current.onInsertManuscriptItem!(input)
+  }, [])
   const handleOpenLoreTab = useCallback(() => callbackRef.current.onOpenLoreTab?.(), [])
   const handleRequestBookSettingCreate = useCallback((item: { path: string; title: string }) => {
     callbackRef.current.onRequestBookSettingCreate?.(item)
+  }, [])
+  const handleExportTxtNode = useCallback((targetPath: string) => {
+    callbackRef.current.onExportTxt?.(targetPath)
+  }, [])
+  const handleExportTxtBook = useCallback(() => {
+    callbackRef.current.onExportTxt?.()
   }, [])
 
   const chapterVolumeByPath = useMemo(() => {
@@ -205,7 +261,15 @@ export function ChapterOutline({
     || latestChapter?.volume_path
     || 'chapters'
 
-  const handleCreatedChapter = useCallback((path: string, type: 'file' | 'dir') => {
+  const handleCreatedChapter = useCallback((path: string, type: 'file' | 'dir', result?: ManuscriptMutationResult) => {
+    if (result?.renames?.length) {
+      setCollapsedVolumes((previous) => {
+        if (previous.size === 0) return previous
+        const next = new Set<string>()
+        for (const key of previous) next.add(remapManuscriptPath(key, result.renames))
+        return next
+      })
+    }
     if (type === 'dir') { setCollapsedVolumes((previous) => new Set([...previous].filter((parent) => !path.startsWith(parent)))); return }
     panelSelectionRef.current = false
     lastAutoLocatedRef.current = null
@@ -214,6 +278,24 @@ export function ChapterOutline({
   const handleCreateChapterInVolume = useCallback((volumePath: string) => {
     setCreateRequest({ kind: structure === 'sections' && volumePath.split('/').length === 3 ? 'section' : 'chapter', parentPath: volumePath })
   }, [structure])
+  const titleByPathRef = useRef<Map<string, string>>(new Map())
+  titleByPathRef.current = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const chapter of chapters) map.set(chapter.path, chapter.display_title)
+    for (const container of containers) map.set(container.key, container.label)
+    return map
+  }, [chapters, containers])
+  const openInsertRequest = useCallback((anchorPath: string, position: 'before' | 'after') => {
+    const isSection = structure === 'sections' && anchorPath.split('/').length === 4
+    setCreateRequest({
+      kind: isSection ? 'section' : 'chapter',
+      anchorPath,
+      anchorTitle: titleByPathRef.current.get(anchorPath) || '',
+      position,
+    })
+  }, [structure])
+  const handleInsertBefore = useCallback((anchorPath: string) => openInsertRequest(anchorPath, 'before'), [openInsertRequest])
+  const handleInsertAfter = useCallback((anchorPath: string) => openInsertRequest(anchorPath, 'after'), [openInsertRequest])
 
   const cancelScheduledLocate = useCallback(() => {
     if (locateFrameRef.current === null) return
@@ -274,11 +356,18 @@ export function ChapterOutline({
   }, [latestChapterPath, locateChapter])
   const toggleHeaderPinned = useCallback(() => setHeaderPinned((pinned) => !pinned), [])
 
+  const stableOpenInReference = onOpenInReference ? handleOpenInReference : undefined
   const stableReferenceFile = onReferenceFile ? handleReferenceFile : undefined
   const stableRevealFile = onRevealFile ? handleRevealFile : undefined
   const stableRenameItem = onRenameItem ? handleRenameItem : undefined
   const stableDeleteItem = onDeleteItem ? handleDeleteItem : undefined
+  const stableDeleteManuscriptItem = onDeleteManuscriptItem ? handleDeleteManuscriptItem : undefined
+  const stableInsertBefore = onInsertManuscriptItem ? handleInsertBefore : undefined
+  const stableInsertAfter = onInsertManuscriptItem ? handleInsertAfter : undefined
+  const stableExportTxtNode = onExportTxt ? handleExportTxtNode : undefined
+  const stableExportTxtBook = onExportTxt ? handleExportTxtBook : undefined
   const stableCopyItem = onCopyItem ? handleCopyItem : undefined
+  const canCreateOrInsert = Boolean(onCreateItem || onInsertManuscriptItem)
   const existingPaths = useMemo(() => flattenFileTree(tree), [tree])
   const existingPathsRef = useRef(existingPaths)
   existingPathsRef.current = existingPaths
@@ -313,6 +402,7 @@ export function ChapterOutline({
         onLocateLatestChapter={locateLatestChapter}
         onBackToTop={scrollToTop}
         onToggleHeaderPinned={toggleHeaderPinned}
+        onOpenInReference={stableOpenInReference}
         onReferenceFile={stableReferenceFile}
         onRevealFile={stableRevealFile}
         onRenameItem={stableRenameItem}
@@ -343,6 +433,7 @@ export function ChapterOutline({
                     document={latestChapterPlan}
                     selected={selectedFile === latestChapterPlan.path}
                     onSelectFile={handleSelectFileFromPanel}
+                    onOpenInReference={stableOpenInReference}
                     onReferenceFile={stableReferenceFile}
                     onRevealFile={stableRevealFile}
                     onRenameItem={stableRenameItem}
@@ -375,6 +466,7 @@ export function ChapterOutline({
                           document={plan}
                           selected={selectedFile === plan.path}
                           onSelectFile={handleSelectFileFromPanel}
+                          onOpenInReference={stableOpenInReference}
                           onReferenceFile={stableReferenceFile}
                           onRevealFile={stableRevealFile}
                           onRenameItem={stableRenameItem}
@@ -402,8 +494,14 @@ export function ChapterOutline({
                     {allVolumesCollapsed ? <ChevronsUpDown className="h-3.5 w-3.5" /> : <ChevronsDownUp className="h-3.5 w-3.5" />}
                   </TooltipIconButton>
                 ) : null}
-                {onCreateItem ? <ManuscriptCreateMenu structure={structure} onSelect={setCreateRequest} /> : null}
-                {projectId && onChangeStructure ? <ManuscriptStructureMenu onChangeStructure={onChangeStructure} /> : null}
+                {canCreateOrInsert ? <ManuscriptCreateMenu structure={structure} onSelect={setCreateRequest} /> : null}
+                {projectId && (stableExportTxtBook || onRenumberChapters || onChangeStructure) ? (
+                  <ManuscriptStructureMenu
+                    onExportTxt={stableExportTxtBook}
+                    onRenumberChapters={onRenumberChapters}
+                    onChangeStructure={onChangeStructure}
+                  />
+                ) : null}
               </div>
             </div>
             {volumes.length === 0 ? <PlanningEmptyState text={t('planning.noChapters')} /> : null}
@@ -428,14 +526,20 @@ export function ChapterOutline({
         onScrollTopChange={handleScrollTopChange}
         onSelectFile={handleSelectFileFromPanel}
         onSetChapterConfirmed={handleSetChapterConfirmed}
+        onOpenInReference={stableOpenInReference}
         onReferenceFile={stableReferenceFile}
         onRevealFile={stableRevealFile}
         onRenameItem={stableRenameItem}
         onDeleteItem={stableDeleteItem}
-        onCreateChapterInVolume={onCreateItem ? handleCreateChapterInVolume : undefined}
+        onDeleteManuscriptItem={stableDeleteManuscriptItem}
+        onCreateChapterInVolume={canCreateOrInsert ? handleCreateChapterInVolume : undefined}
+        onInsertBefore={stableInsertBefore}
+        onInsertAfter={stableInsertAfter}
+        onExportTxt={stableExportTxtNode}
+        isSectionsStructure={structure === 'sections'}
         fileOperations={chapterFileOperations}
       />
-      {onCreateItem ? (
+      {canCreateOrInsert ? (
         <ManuscriptCreateDialog
           projectId={projectId}
           request={createRequest}
@@ -444,7 +548,8 @@ export function ChapterOutline({
           containers={containers}
           defaultParentPath={defaultVolumePath}
           onOpenChange={(open) => { if (!open) setCreateRequest(null) }}
-          onCreateItem={handleCreateItem}
+          onCreateItem={onCreateItem ? handleCreateItem : undefined}
+          onInsertItem={onInsertManuscriptItem ? handleInsertManuscriptItem : undefined}
           onCreated={handleCreatedChapter}
         />
       ) : null}
@@ -456,6 +561,7 @@ const PlanningListItem = memo(function PlanningListItem({
   document,
   selected,
   onSelectFile,
+  onOpenInReference,
   onReferenceFile,
   onRevealFile,
   onRenameItem,
@@ -464,6 +570,7 @@ const PlanningListItem = memo(function PlanningListItem({
   document: DocumentPreview
   selected: boolean
   onSelectFile: (path: string) => void | Promise<void>
+  onOpenInReference?: (path: string) => void
   onReferenceFile?: (path: string) => void
   onRevealFile?: (path: string) => void | Promise<void>
   onRenameItem?: (path: string, newName: string) => Promise<void>
@@ -472,6 +579,7 @@ const PlanningListItem = memo(function PlanningListItem({
   return (
     <OutlineFileActions
       path={document.path}
+      onOpenInReference={onOpenInReference}
       onReferenceFile={onReferenceFile}
       onRevealFile={onRevealFile}
       onRenameItem={onRenameItem}
@@ -484,7 +592,14 @@ const PlanningListItem = memo(function PlanningListItem({
             ? 'is-active border-[var(--nova-border)]'
             : 'border-transparent bg-[var(--nova-surface)]'
         }`}
-        onClick={() => onSelectFile(document.path)}
+        onClick={(event) => {
+          if (event.altKey && onOpenInReference) {
+            event.preventDefault()
+            onOpenInReference(document.path)
+            return
+          }
+          void onSelectFile(document.path)
+        }}
       >
         <div className="flex min-w-0 items-center gap-2">
           <FileText className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-[var(--nova-text)]' : 'text-[var(--nova-text-muted)]'}`} />

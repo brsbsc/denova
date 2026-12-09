@@ -4,12 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"denova/config"
-	agentcontext "denova/internal/agents/context"
-	agentcompaction "denova/internal/agents/context/compaction"
-	"denova/internal/agents/modelio"
 	"denova/internal/agents/prompts"
-	"denova/internal/book"
 
 	agentmodel "github.com/alfredxw/denova/agent/model"
 	agentschema "github.com/alfredxw/denova/agent/schema"
@@ -186,85 +181,6 @@ func contextAnalysisToolCallsContent(calls []agentschema.ToolCall) string {
 		sb.WriteString("\n")
 	}
 	return strings.TrimRight(sb.String(), "\n")
-}
-
-func contextAnalysisWorkspace(cfg *config.Config, bookService *book.Service) string {
-	if cfg != nil && strings.TrimSpace(cfg.Workspace) != "" {
-		return cfg.Workspace
-	}
-	if bookService != nil {
-		return bookService.Workspace()
-	}
-	return ""
-}
-
-type contextUsageAnalysis struct {
-	tokens            int
-	projectedTokens   int
-	completionReserve int
-	toolResultReserve int
-	window            int
-	ratio             float64
-	wouldCompact      bool
-}
-
-func analyzeContextUsage(cfg *config.Config, agentKind, systemPrompt string, messages []*agentschema.Message, expectedOutputChars int) (contextUsageAnalysis, error) {
-	modelSettings := config.ResolveAgentModel(cfg, agentKind)
-	contextSettings := config.ResolveAgentContext(cfg, agentKind)
-	estimatedMessages := make([]*agentschema.Message, 0, len(messages)+1)
-	if strings.TrimSpace(systemPrompt) != "" {
-		estimatedMessages = append(estimatedMessages, agentschema.SystemMessage(systemPrompt))
-	}
-	estimatedMessages = append(estimatedMessages, messages...)
-	model, err := modelio.ConfigFromResolved(modelSettings)
-	if err != nil {
-		return contextUsageAnalysis{}, err
-	}
-	size, err := model.InputEstimator().Estimate(estimatedMessages, nil)
-	if err != nil {
-		return contextUsageAnalysis{}, err
-	}
-	tokens := size.Tokens
-	completionReserve, toolResultReserve := agentcompaction.EstimateProjectionReserves(cfg, agentKind, expectedOutputChars)
-	if maxTokens := modelSettings.MaxTokens; maxTokens != nil {
-		totalReserve := agentmodel.CapacityAwareTokenReserve(
-			completionReserve+toolResultReserve, *maxTokens,
-			modelSettings.ContextWindowTokens, contextSettings.CompactionThreshold,
-		)
-		completionReserve = max(0, totalReserve-toolResultReserve)
-	}
-	usage := contextUsageAnalysis{
-		tokens:            tokens,
-		projectedTokens:   tokens + completionReserve + toolResultReserve,
-		completionReserve: completionReserve,
-		toolResultReserve: toolResultReserve,
-		window:            modelSettings.ContextWindowTokens,
-	}
-	if usage.window > 0 {
-		usage.ratio = float64(usage.projectedTokens) / float64(usage.window)
-		usage.wouldCompact = contextSettings.CompactionEnabled && usage.ratio >= contextSettings.CompactionThreshold
-	}
-	return usage, nil
-}
-
-func parseCompactionRevision(content string) uint64 {
-	content = strings.TrimSpace(content)
-	if !strings.HasPrefix(content, agentcontext.CompactionSummaryPrefix) {
-		return 0
-	}
-	var epoch uint64
-	if _, err := fmt.Sscanf(content, agentcontext.CompactionSummaryPrefix+" epoch=%d", &epoch); err != nil {
-		return 0
-	}
-	return epoch
-}
-
-func buildIDESystemPromptAnalysis(cfg *config.Config, state *book.State, teller prompts.IDEStoryTeller) (string, []ContextAnalysisPart, error) {
-	composition, err := prompts.ComposeInstruction(cfg, state, teller)
-	if err != nil {
-		return "", nil, err
-	}
-	return composition.Instruction(), systemPromptAnalysisParts(composition), nil
 }
 
 func systemPromptAnalysisParts(composition prompts.SystemPromptComposition) []ContextAnalysisPart {

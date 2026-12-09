@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
+import { BookPlus, Sparkles } from 'lucide-react'
 import { useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -8,7 +9,21 @@ import { Markdown } from '@tiptap/markdown'
 import { toast } from '@/lib/toast'
 import { useTranslation } from 'react-i18next'
 
-import type { ChapterIllustration, TextSelection as QuoteSelection } from '@/lib/api'
+import { useToolNavigation } from '@/components/Chat/tool-navigation'
+import {
+  canQuickCreateLoreName,
+  createLoreEntityMatcher,
+  type LoreEntityMatcher,
+} from '@/features/lore/lore-entity-matcher'
+import {
+  EDITOR_SETTINGS_STORAGE_KEY,
+  EDITOR_SETTINGS_UPDATED_EVENT,
+  notifyEditorSettingsUpdated,
+  useProjectLoreItems,
+} from '@/features/lore/lore-lens-preferences'
+import { LoreLensOverlay } from '@/features/lore/LoreLensOverlay'
+import { QuickCreateLoreDialog } from '@/features/lore/QuickCreateLoreDialog'
+import type { ChapterIllustration, LoreItem, TextSelection as QuoteSelection } from '@/lib/api'
 import type { ChapterSummary } from '@/lib/api'
 import { isEditableTarget } from '@/lib/keyboard'
 import { THEME_STYLES, loadEditorSettings } from './EditorSettingsPanel'
@@ -35,8 +50,10 @@ import {
 import {
   clampIndex,
   createDialogueHighlightExtension,
+  createLoreLensExtension,
   createSearchHighlightExtension,
   findSearchMatches,
+  loreLensPluginKey,
   replaceAllSearchMatches,
   replaceCurrentSearchMatch,
   searchPluginKey,
@@ -51,6 +68,9 @@ import { DocumentReviewAnnotations, type DocumentReviewAnnotationsHandle } from 
 import type { DocumentReviewSnapshot } from './documentReviewAnchors'
 import { createDocumentReviewExtension, type DocumentReviewDecorationState, type DocumentReviewPortalTarget } from './documentReviewDecorations'
 import { EditorPersistenceNotices } from './EditorPersistenceNotices'
+import { createInlineEditDecorationExtension } from './inline-edit/editorInlineEditDecorations'
+import { InlineEditPopover } from './inline-edit/InlineEditPopover'
+import { useTipTapInlineEdit } from './inline-edit/useTipTapInlineEdit'
 import { ProjectTextEditor, type ProjectTextEditorHandle } from '@/features/files/ProjectSourceEditor'
 import { persistProjectFileEditorPreferences, readProjectFileEditorPreferences } from '@/features/files/preferences'
 
@@ -84,6 +104,10 @@ export interface WritingDocumentEditorProps {
   readingTypography?: ReadingTypographySettings
   /** Opens a collapsed writing outline without coupling the editor to a layout implementation. */
   onOpenOutline?: () => void
+  /** Optional pre-loaded Lore items; falls back to the shared project Lore cache when omitted. */
+  loreItems?: readonly LoreItem[]
+  /** Pins a Lore entity preview into the side-by-side reference pane. */
+  onPinLoreToReference?: (itemId: string) => void
 }
 
 interface EditorSearchIntent {
@@ -116,14 +140,20 @@ export function WritingDocumentEditor({
   documentReviewNavigationIntent,
   readingTypography,
   onOpenOutline,
+  loreItems: providedLoreItems,
+  onPinLoreToReference,
 }: WritingDocumentEditorProps) {
   const { t } = useTranslation()
+  const navigation = useToolNavigation()
+  const loreItems = useProjectLoreItems(projectId, providedLoreItems)
   const [editorMode, setEditorMode] = useState<WritingEditorMode>('document')
   const [sourceWordWrap, setSourceWordWrap] = useState(() => readProjectFileEditorPreferences().wordWrap)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settings, setSettings] = useState<EditorSettings>(() => loadEditorSettings())
   const [nativeIndent, setNativeIndent] = useState(false)
   const [selectedCharacters, setSelectedCharacters] = useState(0)
+  const [selectedText, setSelectedText] = useState('')
+  const [quickCreateLoreName, setQuickCreateLoreName] = useState<string | null>(null)
   const [documentCharacters, setDocumentCharacters] = useState(chapterSummary?.words ?? 0)
   const [currentLine, setCurrentLine] = useState(1)
   const [editorFocused, setEditorFocused] = useState(false)
@@ -146,6 +176,18 @@ export function WritingDocumentEditor({
   const searchStateRef = useRef<SearchState>({ query: '', index: 0, useRegex: false })
   const searchExtension = useMemo(() => createSearchHighlightExtension(searchStateRef), [])
   const dialogueHighlightExtension = useMemo(() => createDialogueHighlightExtension(), [])
+  const loreMatcher = useMemo(
+    () => createLoreEntityMatcher(loreItems, {
+      enabled: settings.loreLensEnabled,
+      matchKeywords: settings.loreLensMatchKeywords,
+    }),
+    [loreItems, settings.loreLensEnabled, settings.loreLensMatchKeywords],
+  )
+  const loreMatcherRef = useRef<LoreEntityMatcher | null>(loreMatcher)
+  loreMatcherRef.current = loreMatcher
+  const loreLensExtension = useMemo(() => createLoreLensExtension(loreMatcherRef), [])
+  const inlineEditExtension = useMemo(() => createInlineEditDecorationExtension(), [])
+  const loreMatcherSignature = loreMatcher?.signature ?? ''
   const resourceScope = projectId
   const workspaceImageExtension = useMemo(
     () => createWorkspaceImageExtension((path) => projectFileAssetURL(projectId, path)),
@@ -175,6 +217,8 @@ export function WritingDocumentEditor({
       createIndentedHardBreakExtension(),
       searchExtension,
       dialogueHighlightExtension,
+      loreLensExtension,
+      inlineEditExtension,
       workspaceImageExtension,
       reviewExtension,
       TableKit.configure({
@@ -284,11 +328,26 @@ export function WritingDocumentEditor({
     updateSearch(searchStateRef.current.query, 0)
   }, [editor, resourceScope, updateSearch])
 
+  const inlineEditEnabled = active && editorMode === 'document' && Boolean(projectId) && Boolean(fileName)
+  const inlineEdit = useTipTapInlineEdit({
+    editor,
+    containerRef: editorContainerRef,
+    enabled: inlineEditEnabled,
+    isMarkdown: isMarkdownFile(fileName),
+    resetKey: `${resourceScope}:${fileName ?? ''}:${editorMode}`,
+    loreItems,
+  })
+  const cancelInlineEditRef = useRef(inlineEdit.cancelSilently)
+  cancelInlineEditRef.current = inlineEdit.cancelSilently
+
   const applyExternalContent = useCallback((
     nextFile: string | null,
     nextContent: string,
     options: { resetHistory: boolean; preserveSelection: boolean },
   ) => {
+    if (nextContent !== draftContentRef.current) {
+      cancelInlineEditRef.current()
+    }
     draftContentRef.current = nextContent
     if (editorModeRef.current === 'source') {
       sourceEditorRef.current?.replaceValue(nextContent)
@@ -391,12 +450,19 @@ export function WritingDocumentEditor({
   useEffect(() => {
     if (!editor) return
 
+    const readShortSelectionText = () => {
+      const { from, to } = editor.state.selection
+      if (from === to || to - from > 64) return ''
+      return editor.state.doc.textBetween(from, to, '\n')
+    }
     const updateDocumentStats = () => {
       updateCharacterStats(editor, setSelectedCharacters, setDocumentCharacters)
+      setSelectedText(readShortSelectionText())
       setCurrentLine(getLineNumber(editor.state.doc, editor.state.selection.head))
     }
     const updateSelectionStats = () => {
       updateCharacterStats(editor, setSelectedCharacters)
+      setSelectedText(readShortSelectionText())
       setCurrentLine(getLineNumber(editor.state.doc, editor.state.selection.head))
     }
     const handleFocus = () => setEditorFocused(true)
@@ -414,10 +480,46 @@ export function WritingDocumentEditor({
     }
   }, [editor])
 
-  // 保存编辑器设置
+  const handleSettingsChange = useCallback((next: EditorSettings) => {
+    setSettings(next)
+    try {
+      localStorage.setItem(EDITOR_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+    } catch {
+      // Ignore storage failures in restricted browser environments.
+    }
+    notifyEditorSettingsUpdated()
+  }, [])
+
+  // Sync Lore Lens toggles modified in Game or another open Writing tab.
   useEffect(() => {
-    localStorage.setItem('nova.editor.settings', JSON.stringify(settings))
-  }, [settings])
+    const syncExternalSettings = () => {
+      const latest = loadEditorSettings()
+      setSettings((current) => (
+        current.loreLensEnabled === latest.loreLensEnabled
+        && current.loreLensMatchKeywords === latest.loreLensMatchKeywords
+        && current.lineHeight === latest.lineHeight
+        && current.firstLineIndent === latest.firstLineIndent
+        && current.theme === latest.theme
+        && current.dialogueHighlightColor === latest.dialogueHighlightColor
+          ? current
+          : latest
+      ))
+    }
+    window.addEventListener(EDITOR_SETTINGS_UPDATED_EVENT, syncExternalSettings)
+    return () => window.removeEventListener(EDITOR_SETTINGS_UPDATED_EVENT, syncExternalSettings)
+  }, [])
+
+  // Rebuild ProseMirror Lore Lens decorations when Lore items or matcher preferences change.
+  const previousLoreSignatureRef = useRef(loreMatcherSignature)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    if (previousLoreSignatureRef.current === loreMatcherSignature) return
+    previousLoreSignatureRef.current = loreMatcherSignature
+    if (!editor.view || typeof editor.state.tr?.setMeta !== 'function') return
+    const tr = editor.state.tr.setMeta(loreLensPluginKey, { rebuild: true })
+    if (tr && typeof tr.setMeta === 'function') tr.setMeta('addToHistory', false)
+    editor.view.dispatch(tr ?? editor.state.tr)
+  }, [editor, loreMatcherSignature])
 
   useEffect(() => {
     if (searchOpen) {
@@ -532,17 +634,40 @@ export function WritingDocumentEditor({
   }, [])
 
   const documentCommentsAvailable = Boolean(documentReview && fileName && isMarkdownFile(fileName))
+  const selectionLeadingAction = useMemo(() => inlineEditEnabled ? ({
+    label: t('editor.inlineEdit.action'),
+    icon: <Sparkles className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />,
+    onClick: () => { inlineEdit.openFromCurrentSelection() },
+  }) : null, [inlineEdit.openFromCurrentSelection, inlineEditEnabled, t])
+  const quickCreateCandidate = useMemo(() => {
+    if (!projectId || !selectedText || !canQuickCreateLoreName(selectedText, loreItems)) return ''
+    return selectedText.trim()
+  }, [loreItems, projectId, selectedText])
+  const selectionSecondaryAction = useMemo(() => quickCreateCandidate ? ({
+    label: t('editor.saveAsLore'),
+    icon: <BookPlus className="h-3.5 w-3.5" />,
+    onClick: () => setQuickCreateLoreName(quickCreateCandidate),
+  }) : null, [quickCreateCandidate, t])
+  const openLoreItem = useMemo(
+    () => (navigation ? (id: string) => navigation.open({ kind: 'lore_item', id }) : undefined),
+    [navigation],
+  )
 
-  // Cmd+Shift+L：正文支持评论时创建评论，其他文件保留原有的选区引用能力。
+  // Cmd+Shift+L：正文支持评论时创建评论，其他文件保留原有的选区引用能力；Cmd+J 打开原位 AI 改写/插写。
   useEffect(() => {
     if (!active || editorMode !== 'document') return
     const handler = (e: KeyboardEvent) => {
-      if (editorContainerRef.current?.closest('[hidden], [inert]')) return
+      if (e.isComposing || editorContainerRef.current?.closest('[hidden], [inert]')) return
       const inCurrentEditor = Boolean(
         editor && !editor.isDestroyed && e.target instanceof globalThis.Node && editor.view.dom.contains(e.target),
       )
       if (isEditableTarget(e.target) && !inCurrentEditor) return
 
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j' && inlineEditEnabled) {
+        e.preventDefault()
+        inlineEdit.openFromCurrentSelection()
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault()
         if (documentCommentsAvailable) commentCurrentSelection()
@@ -551,7 +676,7 @@ export function WritingDocumentEditor({
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [active, commentCurrentSelection, documentCommentsAvailable, editor, editorMode, quoteCurrentSelection])
+  }, [active, commentCurrentSelection, documentCommentsAvailable, editor, editorMode, inlineEdit.openFromCurrentSelection, inlineEditEnabled, quoteCurrentSelection])
 
   /** 跳转到下一处搜索结果。 */
   const goToSearchMatch = useCallback((direction: 1 | -1) => {
@@ -648,7 +773,7 @@ export function WritingDocumentEditor({
         settingsOpen={settingsOpen}
         onSettingsOpenChange={setSettingsOpen}
         settings={settings}
-        onSettingsChange={setSettings}
+        onSettingsChange={handleSettingsChange}
         readingTypography={readingTypography}
         onOpenOutline={onOpenOutline}
         onGenerateIllustration={onGenerateIllustration}
@@ -706,9 +831,50 @@ export function WritingDocumentEditor({
             onReplace: handleReplace,
             onReplaceAll: handleReplaceAll,
           }}
-          showSelectionToolbar={selectedCharacters > 0 && (documentCommentsAvailable || Boolean(onQuoteSelection))}
+          showSelectionToolbar={!inlineEdit.isOpen && selectedCharacters > 0 && (Boolean(selectionLeadingAction) || documentCommentsAvailable || Boolean(onQuoteSelection) || Boolean(selectionSecondaryAction))}
           selectionToolbarMode={documentCommentsAvailable ? 'comment' : 'quote'}
-          onSelectionAction={documentCommentsAvailable ? commentCurrentSelection : quoteCurrentSelection}
+          selectionLeadingAction={selectionLeadingAction}
+          onSelectionAction={documentCommentsAvailable ? commentCurrentSelection : (onQuoteSelection ? quoteCurrentSelection : undefined)}
+          selectionSecondaryAction={selectionSecondaryAction}
+          inlineEditOverlay={inlineEdit.session && projectId ? (
+            <InlineEditPopover
+              projectId={projectId}
+              mode="writing"
+              selection={inlineEdit.session.selection}
+              before={inlineEdit.session.before}
+              after={inlineEdit.session.after}
+              matchedLoreIds={inlineEdit.session.matchedLoreIds}
+              anchor={inlineEdit.session.anchor}
+              containerRef={editorContainerRef}
+              onApply={inlineEdit.apply}
+              onClose={inlineEdit.close}
+              onHandOffToChat={onQuoteSelection && fileName && inlineEdit.session.selection.trim()
+                ? () => {
+                    if (!editor || editor.isDestroyed || !inlineEdit.session) return
+                    const { from, to } = inlineEdit.session.range
+                    const startLine = getLineNumber(editor.state.doc, from)
+                    const endLine = getLineNumber(editor.state.doc, to)
+                    onQuoteSelection({
+                      fileName,
+                      startLine,
+                      endLine,
+                      content: inlineEdit.session.selection,
+                    })
+                  }
+                : undefined}
+            />
+          ) : null}
+          loreLensOverlay={settings.loreLensEnabled && loreItems.length > 0 ? (
+            <LoreLensOverlay
+              containerRef={editorContainerRef}
+              projectId={projectId}
+              items={loreItems}
+              enabled={settings.loreLensEnabled && editorMode === 'document'}
+              editable
+              onOpenItem={openLoreItem}
+              onPinToReference={onPinLoreToReference}
+            />
+          ) : null}
           reviewAnnotations={editor && fileName && documentReview && documentReviewTarget && documentCommentsAvailable ? (
             <DocumentReviewAnnotations
               ref={reviewAnnotationsRef}
@@ -727,6 +893,15 @@ export function WritingDocumentEditor({
           ) : null}
         />
       )}
+      {quickCreateLoreName !== null ? (
+        <QuickCreateLoreDialog
+          open
+          projectId={projectId}
+          initialName={quickCreateLoreName}
+          items={loreItems}
+          onOpenChange={(open) => { if (!open) setQuickCreateLoreName(null) }}
+        />
+      ) : null}
     </div>
   )
 }

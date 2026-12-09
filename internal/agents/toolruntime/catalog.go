@@ -10,7 +10,7 @@ import (
 	agentrun "denova/internal/agents/run"
 	producttools "denova/internal/agents/tools"
 	"denova/internal/hostruntime"
-	workspacechange "denova/internal/workspace/change"
+	workspacefs "denova/internal/workspace/fs"
 
 	agentexecution "github.com/alfredxw/denova/agent/engine/execution"
 )
@@ -78,7 +78,7 @@ func ProjectInteractiveContext(contexts ...agentinteractive.InteractiveStoryTool
 	}
 }
 
-func agentWorkspaceChangeMetadata(ctx context.Context) workspacechange.ChangeMetadata {
+func agentWorkspaceChangeMetadata(ctx context.Context) workspacefs.Metadata {
 	providerCallID := strings.TrimSpace(agentexecution.ToolCallID(ctx))
 	executionID := agentexecution.ToolExecutionID(ctx, providerCallID)
 	if identity, ok := ctx.Value(hostToolIdentityKey{}).(HostToolIdentity); ok {
@@ -87,34 +87,13 @@ func agentWorkspaceChangeMetadata(ctx context.Context) workspacechange.ChangeMet
 	scope := producttools.WorkspaceChangeScopeFromContext(ctx)
 	runID := scope.RunID
 	sessionID := scope.SessionID
-	reviewThreadID := scope.ReviewThreadID
-	// Host-owned tool invocations that do not carry an explicit workspace-change
-	// scope may still supply the same product identity through the tracing
-	// observer. Public Agent runs normally use the explicit scope above.
 	if observer := agentrun.ObserverFromContext(ctx); observer != nil && runID == "" {
 		runID = strings.TrimSpace(observer.RunID())
 		sessionID = strings.TrimSpace(observer.SessionID())
-		reviewThreadID = strings.TrimSpace(observer.ReviewThreadID())
 	}
-	groupID := runID
-	if groupID == "" {
-		groupID = executionID
+	return workspacefs.Metadata{
+		RunID:      runID,
+		SessionID:  sessionID,
+		ToolCallID: executionID,
 	}
-	return workspacechange.ChangeMetadata{
-		Origin:         workspacechange.OriginAgent,
-		ChangeGroupID:  groupID,
-		RunID:          runID,
-		SessionID:      sessionID,
-		ReviewThreadID: reviewThreadID,
-		ToolCallID:     executionID,
-	}
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

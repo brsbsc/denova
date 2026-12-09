@@ -46,7 +46,7 @@ func Connect(ctx context.Context, options ProcessOptions) (*Client, error) {
 	setup, cancel := context.WithTimeout(ctx, infrastructureTimeout)
 	defer cancel()
 	versionCmd := exec.CommandContext(setup, options.Executable, "--version")
-	configureProcess(versionCmd)
+	external.ConfigureProcess(versionCmd)
 	versionOutput, err := versionCmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("read App Server version: %w", err)
@@ -83,7 +83,7 @@ func Connect(ctx context.Context, options ProcessOptions) (*Client, error) {
 	cmd := exec.Command(options.Executable, args...)
 	cmd.Dir = cwd
 	cmd.Env = hostruntime.WithSystemProxy(setup, environment)
-	configureProcess(cmd)
+	external.ConfigureProcess(cmd)
 	reader, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = os.RemoveAll(cwd)

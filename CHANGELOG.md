@@ -10,6 +10,30 @@ Denova records only major user-visible features, important compatibility or data
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased]
+
+### Brief / 简要说明
+
+#### 中文
+
+- 合并上游 `v0.9.0` 更新：
+  - 新增资料实体透视（Lore Lens）：在写作编辑器与游戏正文中非破坏式高亮资料条目，支持悬停或点击速览卡片、可选关键词别名匹配与划词快速新建资料。
+  - 新增行内 AI 改写浮层：在写作、资料库和游戏正文中选中文本即可流式改写并对比采纳。
+  - 新增统一命令面板（`⌘K` / `Ctrl+K`）：跨写作、资料库、游戏与全局页面快速搜索、跳转和执行命令，支持最近访问排序。
+  - 写作工作台新增并排参考分屏，可对照查看章节、大纲与资料条目；支持在任意章节上/下方插入章节、删除自动顺延编号与手动重新编号（支持全书连续/分卷编号切换与自动备份），并支持按卷、章和大纲范围导出 TXT。
+  - 统一版本快照、Agent 回合检查点与批注审阅：每轮文件改动直接绑定至对话审阅卡片并支持按轮/按文件撤销（移除独立重做按钮），升级打开 `v0.8.0` 数据时自动备份并迁移待处理批注；新增提示词缓存写入 token 统计与流式中断恢复加固。
+  - 修复 Gemini 原生协议多轮工具调用重放空分片导致 HTTP 400、Native 开启 Goal 后无法发送消息或检查上下文、Native 游戏跨协议重复重放与旧 `provider-continuation` 残留（自动备份并迁移 `v0.8.0` 故事日志），并保留本仓库 Antigravity CLI 隔离 `HOME` 1× 计费与持久化 MCP 桥接绑定。
+
+#### English
+
+- Merges upstream `v0.9.0` updates:
+  - Adds Lore Entity Lens across the Writing editor and Game stage prose for non-destructive entity highlights, hover/click preview cards, optional keyword-alias matching, and quick-creating Lore from selected text.
+  - Adds a streaming inline AI prose edit popover across Writing, Lore, and Game.
+  - Adds a unified Command Palette (`⌘K` / `Ctrl+K`) with fuzzy scoring and MRU ordering across Writing, Lore, Game, and global workbench actions.
+  - Adds a side-by-side Writing Reference Pane for chapters, outlines, and Lore; adds chapter insertion, delete-with-auto-renumber, and manual renumbering (continuous or per-volume, with automatic backup), plus scoped TXT export by volume, chapter, or outline range.
+  - Unifies version snapshots, per-turn Agent checkpoints, and document/diff comments under one store with per-turn and per-file undo (replacing the separate redo button); pending `v0.8.0` review comments are backed up and migrated automatically on open. Also tracks prompt cache-write token usage and hardens stream recovery.
+  - Fixes native Gemini HTTP 400 errors on multi-turn tool-call replay, Native Goal messaging and context inspection, duplicate replay and stale `provider-continuation` reuse in Native Game across Anthropic/OpenAI Responses/Gemini (with automatic backup and migration for `v0.8.0` story journals), while preserving the fork's isolated-`HOME` 1x Antigravity CLI runtime and persisted MCP bridge bindings.
+
 ## [v0.8.0fix5] - 2026-11-29
 
 ### Brief / 简要说明

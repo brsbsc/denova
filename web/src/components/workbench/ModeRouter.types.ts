@@ -6,12 +6,17 @@ import type {
   BookSortMode,
   ChapterSummary,
   LoreItem,
+  ManuscriptInsertInput,
+  ManuscriptMutationResult,
+  ManuscriptRenumberPreview,
   TextSelection,
   WorkspaceSearchResult,
   WorkspaceSummary,
 } from '@/lib/api'
 import type { RightPanel, WorkspaceMode } from '@/stores/workspace-store'
 import type { Tab } from './TabController'
+import type { WritingReferencePaneState, WritingReferenceTarget } from './reference-pane-state'
+import type { ReferenceFileLoadStatus } from './WritingReferencePane'
 import type { WorkspaceChangeMetadata } from '@/features/changes/types'
 import type { ProjectFileDocument } from '@/lib/api-client/project-files'
 import type { AgentChatConversationState } from '@/features/agent-chat/AgentChatConversationTab'
@@ -79,6 +84,10 @@ export interface ModeRouterProps {
   onReferenceFile: (path: string) => void
   onCreateItem: (path: string, type: 'file' | 'dir') => Promise<void>
   onDeleteItem: (path: string) => Promise<void>
+  onInsertManuscriptItem?: (input: ManuscriptInsertInput) => Promise<ManuscriptMutationResult>
+  onDeleteManuscriptItem?: (path: string, renumber: boolean) => Promise<ManuscriptMutationResult | void>
+  onManuscriptRenumbered?: (result: ManuscriptRenumberPreview) => void | Promise<void>
+  onRunManuscriptMutation?: <T>(action: () => Promise<T>) => Promise<T>
   onRenameItem: (path: string, newName: string) => Promise<void>
   onCopyItem: (from: string, to: string) => Promise<void>
   onMoveItem: (from: string, to: string) => Promise<void>
@@ -96,5 +105,18 @@ export interface ModeRouterProps {
   onLoreReferenceAdd: (id: string) => void
   onLoreReferenceRemove: (id: string) => void
   onTextSelectionRemove: (index: number) => void
+  onSave?: () => void
+  onContinueWriting?: () => void
+  onOpenGlobalSearch?: () => void
+  onSnapshotCreated?: () => void
   onDismissNotice?: () => void
+  referencePaneState?: WritingReferencePaneState
+  referenceFileLoadStatus?: ReferenceFileLoadStatus
+  onToggleReferencePane?: () => void
+  onOpenReferenceTarget?: (target: WritingReferenceTarget) => void
+  onNavigateReferenceHistory?: (direction: -1 | 1) => void
+  onSwapReferenceWithPrimary?: (target: WritingReferenceTarget) => void | Promise<void>
+  onCloseReferencePane?: () => void
+  onRetryReferenceFile?: (path: string) => void
+  onRegisterWritingCenterWidthGetter?: (getter: (() => number) | null) => void
 }

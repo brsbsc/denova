@@ -8,8 +8,8 @@ import {
   saveProjectFile,
   APIError,
 } from '@/lib/api'
-import type { BookRecord, BookSortMode } from '@/lib/api'
-import type { WorkspaceSummary } from '@/lib/api'
+import type { BookRecord, BookSortMode, ManuscriptMutationResult, WorkspaceSummary } from '@/lib/api'
+import { isManuscriptPathWithin, remapManuscriptPath } from '@/components/workbench/outline/manuscript-paths'
 import type { WorkspaceChangeEvent, WorkspaceChangeImpact, WorkspaceFileChange } from '@/features/changes/types'
 import { WorkspaceFileRevisionConflictError } from '@/lib/autosave/workspace-file-revision-conflict'
 import { workspaceFileKind } from '@/lib/workspace-file-kind'
@@ -73,6 +73,8 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
   const backgroundSummaryRefreshRef = useRef<Promise<void> | null>(null)
   const backgroundSummaryRefreshQueuedRef = useRef(false)
   const fileVersionsRef = useRef<Map<string, { revision: string; projectId: string; generation: number }>>(new Map())
+  const deferredFileEventsDepthRef = useRef(0)
+  const deferredFileEventsRef = useRef<WorkspaceChangeEvent[]>([])
   const fileReadGenerationsRef = useRef<Map<string, number>>(new Map())
   const selectFileRequestRef = useRef(0)
   const filePreviewVersionRef = useRef(0)
@@ -408,7 +410,8 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
       publish(data)
       recordFileVersion(data.project_id, currentFile, data.revision || '')
     } catch (error) {
-      if (error instanceof APIError && error.status === 404 && isCurrentTarget()) {
+      if (!isCurrentTarget()) return
+      if (error instanceof APIError && error.status === 404) {
         const currentDocument = fileDocumentsRef.current.get(currentFile)
         if (currentDocument) publish({ ...currentDocument, revision: MISSING_WORKSPACE_REVISION })
         recordFileVersion(targetProjectId, currentFile, MISSING_WORKSPACE_REVISION)
@@ -425,6 +428,44 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
       })
     }
   }, [beginFileRead, cacheFileDocument, isLatestFileRead, recordFileVersion, setFileDocument])
+
+  /** Load one file into the shared cache without altering the primary editor selection. */
+  const ensureFileDocument = useCallback(async (path: string): Promise<'loaded' | 'missing' | 'unavailable'> => {
+    const targetProjectId = projectIdRef.current
+    if (!targetProjectId || !path) return 'unavailable'
+    const cached = fileDocumentsRef.current.get(path)
+    if (cached?.project_id === targetProjectId) {
+      void refreshSelectedFile(targetProjectId, path)
+      return 'loaded'
+    }
+    if (workspaceFileKind(path) === 'image') {
+      cacheFileDocument(imageProjectFileDocument(targetProjectId, path))
+      return 'loaded'
+    }
+    const { key, generation } = beginFileRead(targetProjectId, path)
+    try {
+      const data = await readProjectFile(targetProjectId, path)
+      if (!isLatestFileRead(key, generation)) return 'unavailable'
+      if (projectIdRef.current !== targetProjectId || data.project_id !== targetProjectId) return 'unavailable'
+      cacheFileDocument(data)
+      recordFileVersion(data.project_id, path, data.revision || '')
+      return 'loaded'
+    } catch (error) {
+      if (error instanceof APIError && error.status === 404) {
+        console.info('[hooks/useWorkspace.ts] reference file no longer exists', {
+          projectId: targetProjectId,
+          path,
+        })
+        return 'missing'
+      }
+      console.error('[hooks/useWorkspace.ts] failed to load reference project file', {
+        projectId: targetProjectId,
+        path,
+        error,
+      })
+      return 'unavailable'
+    }
+  }, [beginFileRead, cacheFileDocument, isLatestFileRead, recordFileVersion, refreshSelectedFile])
 
   /** 选中文件并加载内容 */
   const selectFile = useCallback(async (path: string): Promise<SelectFileResult> => {
@@ -494,6 +535,10 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
     const targetWorkspace = workspaceRef.current
     const targetProjectId = projectIdRef.current
     if (!targetWorkspace || !targetProjectId || event.project_id !== targetProjectId) return
+    if (deferredFileEventsDepthRef.current > 0) {
+      deferredFileEventsRef.current.push(event)
+      return
+    }
     const changes = event.changes ?? []
     const backgroundOptions = { showLoading: false, clearOnError: false }
     const refreshes: Promise<void>[] = []
@@ -506,19 +551,44 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
     }
 
     for (const currentFile of fileDocumentsRef.current.keys()) {
-      const presentChange = changes.some(change => change.path === currentFile && change.type !== 'deleted')
-      const deletedChange = changes.some(change => (
-        change.type === 'deleted' && pathContainsFile(change.path, currentFile)
-      ))
-      if (event.resync || presentChange) {
+      let latestChange: 'present' | 'deleted' | null = null
+      for (let i = changes.length - 1; i >= 0; i -= 1) {
+        const change = changes[i]
+        if (change.type === 'deleted' && pathContainsFile(change.path, currentFile)) {
+          latestChange = 'deleted'
+          break
+        }
+        if (change.path === currentFile && change.type !== 'deleted') {
+          latestChange = 'present'
+          break
+        }
+      }
+      if (event.resync || latestChange === 'present') {
         refreshes.push(refreshSelectedFile(targetProjectId, currentFile))
-      } else if (deletedChange) {
+      } else if (latestChange === 'deleted') {
         refreshes.push(refreshSelectedFile(targetProjectId, currentFile, true))
       }
     }
 
     await Promise.all(refreshes)
   }, [fetchBookSnapshot, refreshSelectedFile])
+
+  /** Defers watcher-triggered refreshes until a multi-file client mutation finishes remapping open paths. */
+  const runWithDeferredFileEvents = useCallback(async <T,>(action: () => Promise<T>): Promise<T> => {
+    deferredFileEventsDepthRef.current += 1
+    try {
+      return await action()
+    } finally {
+      deferredFileEventsDepthRef.current -= 1
+      if (deferredFileEventsDepthRef.current === 0 && deferredFileEventsRef.current.length > 0) {
+        const queued = deferredFileEventsRef.current
+        deferredFileEventsRef.current = []
+        for (const event of queued) {
+          void refreshAfterWorkspaceFileEvent(event)
+        }
+      }
+    }
+  }, [refreshAfterWorkspaceFileEvent])
 
   useProjectFileEvents(projectId, refreshAfterWorkspaceFileEvent)
 
@@ -684,6 +754,61 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
     await fetchBookSnapshot()
   }, [applyWorkspaceFileOperation, fetchBookSnapshot, selectFile, selectedFile])
 
+  /** Applies simultaneous manuscript path remappings and optional deletion to cached documents and selection. */
+  const applyManuscriptMutation = useCallback(async (mutation: Pick<ManuscriptMutationResult, 'deleted_path' | 'renames'>) => {
+    const { deleted_path: deletedPath, renames } = mutation
+    const headingUpdatedSources = new Set(renames.filter((rename) => rename.heading_updated).map((rename) => rename.from))
+
+    const nextDocuments = new Map<string, ProjectFileDocument>()
+    for (const [path, doc] of fileDocumentsRef.current.entries()) {
+      if (deletedPath && isManuscriptPathWithin(deletedPath, path)) continue
+      if (headingUpdatedSources.has(path)) continue
+      const mapped = remapManuscriptPath(path, renames)
+      nextDocuments.set(mapped, mapped === path ? doc : { ...doc, path: mapped })
+    }
+    fileDocumentsRef.current = nextDocuments
+    setFileDocuments(nextDocuments)
+
+    const nextVersions = new Map<string, { revision: string; projectId: string; generation: number }>()
+    for (const [path, version] of fileVersionsRef.current.entries()) {
+      if (deletedPath && isManuscriptPathWithin(deletedPath, path)) continue
+      if (headingUpdatedSources.has(path)) continue
+      nextVersions.set(remapManuscriptPath(path, renames), version)
+    }
+    fileVersionsRef.current = nextVersions
+
+    const currentSelected = selectedFileRef.current
+    if (currentSelected) {
+      if (deletedPath && isManuscriptPathWithin(deletedPath, currentSelected)) {
+        selectedFileRef.current = null
+        setSelectedFile(null)
+        setFileDocument(null)
+      } else {
+        const mappedSelected = remapManuscriptPath(currentSelected, renames)
+        const needsReload = headingUpdatedSources.has(currentSelected)
+        if (mappedSelected !== currentSelected || needsReload) {
+          if (needsReload) {
+            selectedFileRef.current = null
+            setSelectedFile(mappedSelected)
+            await selectFile(mappedSelected)
+          } else {
+            const cached = nextDocuments.get(mappedSelected)
+            if (cached) {
+              selectedFileRef.current = mappedSelected
+              setSelectedFile(mappedSelected)
+              setFileDocumentState(cached)
+            } else {
+              selectedFileRef.current = null
+              setSelectedFile(mappedSelected)
+              await selectFile(mappedSelected)
+            }
+          }
+        }
+      }
+    }
+    await fetchBookSnapshot()
+  }, [fetchBookSnapshot, selectFile, setFileDocument])
+
   /** 刷新目录树和章节统计 */
   const refresh = useCallback(async () => {
     if (!workspace) {
@@ -710,6 +835,7 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
     booksLoaded,
     bookSortMode,
     selectFile,
+    ensureFileDocument,
     clearSelectedFile,
     saveFileDraft,
     saveFileContent,
@@ -719,6 +845,8 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
     renameItem,
     copyItem,
     moveItem,
+    applyManuscriptMutation,
+    runWithDeferredFileEvents,
     refresh,
     refreshSummary: fetchSummary,
     refreshAfterAgentFileChange,

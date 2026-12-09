@@ -1,7 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import loadable from '@loadable/component'
 import { BookCreationProvider } from './book-creation'
+import { BookExportDialog, type BookExportTarget } from '@/components/Home/BookExportDialog'
 import { BookStructureDialog } from '@/components/Home/BookStructureDialog'
+import { ChapterRenumberDialog } from '@/components/workbench/outline/ChapterRenumberDialog'
+import type { ManuscriptPathRename, ManuscriptRenumberPreview } from '@/lib/api'
 import { PluginWorkspaceProvider } from '@/features/platform/PluginWorkspace'
 import { useTranslation } from 'react-i18next'
 import { toast } from '@/lib/toast'
@@ -26,6 +29,11 @@ import { useDocumentReview } from '@/features/document-review/use-document-revie
 import { useLoreCategories } from '@/features/lore/use-lore-categories'
 import { loreImportanceLabel, loreLoadModeLabel, loreTypeLabel } from '@/features/lore/options'
 import { tabKey } from './TabController'
+import {
+  EMPTY_REFERENCE_PANE_STATE,
+  currentReferenceTarget,
+  type WritingReferenceTarget,
+} from './reference-pane-state'
 import { WorkbenchShell } from './WorkbenchShell'
 import { useWorkbenchRouteHost, WorkbenchRouteLayer, workbenchLoadingOptions } from './WorkbenchRouteHost'
 import { flattenFileTree } from './workbench-utils'
@@ -44,6 +52,10 @@ import {
   type TrajectoryNavigationIntent,
   type TrajectoryNavigationTarget,
 } from '@/features/trajectory/trajectory-navigation'
+import { useWorkspaceStore } from '@/stores/workspace-store'
+import { recordRecentCommandId } from '@/features/command-palette/mru'
+import { currentCommandTargetId, WorkbenchCommandPalette } from '@/features/command-palette/WorkbenchCommandPalette'
+import type { InteractiveNavigationIntent } from '@/features/command-palette/types'
 
 const WRITING_AGENT_INIT_EVENT = 'nova:writing-agent-init'
 const PluginPageWorkspace = memo(loadable(() => import('@/features/platform/PluginPageWorkspace').then(module => ({ default: module.PluginPageWorkspace })), workbenchLoadingOptions))
@@ -123,6 +135,10 @@ export function ModeRouter(props: ModeRouterProps) {
     onReferenceFile,
     onCreateItem,
     onDeleteItem,
+    onInsertManuscriptItem,
+    onDeleteManuscriptItem,
+    onManuscriptRenumbered,
+    onRunManuscriptMutation,
     onRenameItem,
     onCopyItem,
     onMoveItem,
@@ -140,13 +156,41 @@ export function ModeRouter(props: ModeRouterProps) {
     onLoreReferenceAdd,
     onLoreReferenceRemove,
     onTextSelectionRemove,
+    onSave,
+    onContinueWriting,
+    onOpenGlobalSearch,
+    onSnapshotCreated,
     onDismissNotice,
+    referencePaneState = EMPTY_REFERENCE_PANE_STATE,
+    referenceFileLoadStatus = 'idle',
+    onToggleReferencePane,
+    onOpenReferenceTarget,
+    onNavigateReferenceHistory,
+    onSwapReferenceWithPrimary,
+    onCloseReferencePane,
+    onRetryReferenceFile,
+    onRegisterWritingCenterWidthGetter,
   } = props
   // Keep conversion previews alive when responsive layout remounts the sidebar.
   const [structureBook, setStructureBook] = useState<Pick<BookRecord, 'project_id' | 'name'> | null>(null)
+  const [renumberBook, setRenumberBook] = useState<Pick<BookRecord, 'project_id' | 'name'> | null>(null)
+  const [exportBookTarget, setExportBookTarget] = useState<BookExportTarget | null>(null)
+  const [manuscriptRenames, setManuscriptRenames] = useState<{ renames: readonly ManuscriptPathRename[]; nonce: number } | null>(null)
   const openBookStructure = useCallback(() => {
     setStructureBook({ project_id: projectId, name: currentBookName })
   }, [currentBookName, projectId])
+  const openChapterRenumber = useCallback(() => {
+    setRenumberBook({ project_id: projectId, name: currentBookName })
+  }, [currentBookName, projectId])
+  const openBookExport = useCallback((initialTargetPath?: string) => {
+    setExportBookTarget({ project_id: projectId, name: currentBookName, initialTargetPath })
+  }, [currentBookName, projectId])
+  const handleRenumberApplied = useCallback(async (result: ManuscriptRenumberPreview) => {
+    if (result.renames.length > 0) {
+      setManuscriptRenames((prev) => ({ renames: result.renames, nonce: (prev?.nonce ?? 0) + 1 }))
+    }
+    await onManuscriptRenumbered?.(result)
+  }, [onManuscriptRenumbered])
   const { categories: loreCategories } = useLoreCategories(projectId)
   const resourceTarget = useMemo(
     () => projectId.trim() ? projectResourceTarget(projectId) : GLOBAL_RESOURCE_TARGET,
@@ -190,15 +234,22 @@ export function ModeRouter(props: ModeRouterProps) {
     openFiles: openTabs.flatMap((tab) => tab.kind === 'file' ? [tab.path] : []),
   }), [openTabs, selectedFile])
   const versionsVisible = mode === 'versions'
+  const commandOpen = useWorkspaceStore((state) => state.commandOpen)
+  const setCommandOpen = useWorkspaceStore((state) => state.setCommandOpen)
   const setInteractiveSubmode = useInteractiveStore((state) => state.setSubmode)
+  const activeStoryId = useInteractiveStore((state) => state.currentStoryId)
   const [tellers, setTellers] = useState<Teller[]>([])
   const [imagePresets, setImagePresets] = useState<ImagePreset[]>([])
   const [illustrationInsertSignal, setIllustrationInsertSignal] = useState<{ illustration: ChapterIllustration; nonce: number } | null>(null)
   const [outlineRevealRequest, setOutlineRevealRequest] = useState<OutlineRevealRequest | null>(null)
+  const [searchQueryIntent, setSearchQueryIntent] = useState<{ query: string; nonce: number } | null>(null)
+  const [interactiveNavigationIntent, setInteractiveNavigationIntent] = useState<InteractiveNavigationIntent | null>(null)
   const [toolNavigationIntent, setToolNavigationIntent] = useState<ToolNavigationIntent | null>(null)
+  const [activeLoreId, setActiveLoreId] = useState<string | null>(null)
   const [trajectoryNavigationIntent, setTrajectoryNavigationIntent] = useState<TrajectoryNavigationIntent | null>(null)
   const toolNavigationNonceRef = useRef(0)
   const trajectoryNavigationNonceRef = useRef(0)
+  const interactiveNavigationNonceRef = useRef(0)
   const loreLibraryFlushHandlerRef = useRef<EditorFlushHandler | null>(null)
   const agentChatFlushHandlerRef = useRef<EditorFlushHandler | null>(null)
   const pluginPageFlushHandlerRef = useRef<EditorFlushHandler | null>(null)
@@ -330,6 +381,10 @@ export function ModeRouter(props: ModeRouterProps) {
     toolNavigationNonceRef.current += 1
     setToolNavigationIntent({ target, nonce: toolNavigationNonceRef.current })
     if (target.kind === 'lore_item') {
+      const resolvedId = target.id
+        ?? loreItems.find((item) => target.name && item.name.trim().toLowerCase() === target.name.trim().toLowerCase())?.id
+        ?? null
+      setActiveLoreId(resolvedId)
       onSetMode('lore')
       return
     }
@@ -355,7 +410,7 @@ export function ModeRouter(props: ModeRouterProps) {
         onSetMode('presets')
         return
     }
-  }, [onSetMode, projectId, selectWorkspacePath, selectWorkspaceSearchResult, workspace])
+  }, [loreItems, onSetMode, projectId, selectWorkspacePath, selectWorkspaceSearchResult, workspace])
   const toolNavigation = useMemo(() => ({ workspace, open: openToolNavigationTarget }), [openToolNavigationTarget, workspace])
   const openTrajectory = useCallback((target: TrajectoryNavigationTarget) => {
     if (!developerMode) return
@@ -446,6 +501,7 @@ export function ModeRouter(props: ModeRouterProps) {
     submitReviewFeedback,
     restoreReviewFeedback,
   } = useWritingChangeReview({
+    projectId,
     workspace,
     contextKey: writingAgentConversation.sessionId,
     hostActive: mode === 'ide' && !settingsOpen,
@@ -514,14 +570,64 @@ export function ModeRouter(props: ModeRouterProps) {
     requestSkillsAgent(t('planning.bookSettingCreatePrompt', item))
   }, [requestSkillsAgent, t])
   const toggleAgent = useCallback(() => onSetRightPanel(aiVisible ? null : 'ai'), [aiVisible, onSetRightPanel])
+  const openGlobalSearchWithQuery = useCallback((initialQuery?: string) => {
+    if (onOpenGlobalSearch) {
+      onOpenGlobalSearch()
+    } else {
+      onSetMode('ide')
+      if (!projectVisible) onToggleProjectVisible()
+      onSetSidebarView('search')
+    }
+    if (initialQuery !== undefined) {
+      setSearchQueryIntent((current) => ({ query: initialQuery, nonce: (current?.nonce || 0) + 1 }))
+    }
+  }, [onOpenGlobalSearch, onSetMode, onSetSidebarView, onToggleProjectVisible, projectVisible])
+  const navigateInteractive = useCallback((intent: Omit<InteractiveNavigationIntent, 'nonce'>) => {
+    interactiveNavigationNonceRef.current += 1
+    setInteractiveNavigationIntent({ ...intent, nonce: interactiveNavigationNonceRef.current })
+    if (settingsOpen) onCloseSettings()
+    onSetMode('interactive')
+  }, [onCloseSettings, onSetMode, settingsOpen])
+
+  useEffect(() => {
+    setActiveLoreId(null)
+  }, [projectId])
+
+  useEffect(() => {
+    if (!projectId) return
+    const targetId = currentCommandTargetId({
+      mode,
+      settingsOpen,
+      selectedFile,
+      currentStoryId: activeStoryId,
+      activeLoreId,
+    })
+    if (targetId) recordRecentCommandId(projectId, targetId)
+  }, [activeLoreId, activeStoryId, mode, projectId, selectedFile, settingsOpen])
+  const openFileInReference = useCallback((path: string) => {
+    onOpenReferenceTarget?.({ kind: 'file', path })
+  }, [onOpenReferenceTarget])
+  const swapReferenceWithPrimary = useCallback(async (target: WritingReferenceTarget) => {
+    if (target.kind === 'lore-item') {
+      openToolNavigationTarget({ kind: 'lore_item', id: target.itemId })
+      return
+    }
+    await onSwapReferenceWithPrimary?.(target)
+  }, [onSwapReferenceWithPrimary, openToolNavigationTarget])
+  const activeReferenceTarget = currentReferenceTarget(referencePaneState)
+  const swapActiveReferenceTarget = useCallback(() => {
+    if (activeReferenceTarget) void swapReferenceWithPrimary(activeReferenceTarget)
+  }, [activeReferenceTarget, swapReferenceWithPrimary])
   const writingInfoActions = useMemo(() => (
     <IdeWritingInfoActions
       projectVisible={projectVisible}
+      referencePaneOpen={referencePaneState.open}
       aiVisible={aiVisible}
       onToggleProjectVisible={onToggleProjectVisible}
+      onToggleReferencePane={onToggleReferencePane}
       onToggleAgent={toggleAgent}
     />
-  ), [aiVisible, onToggleProjectVisible, projectVisible, toggleAgent])
+  ), [aiVisible, onToggleProjectVisible, onToggleReferencePane, projectVisible, referencePaneState.open, toggleAgent])
   const openReviewFile = useCallback(async (path: string) => {
     const navigated = await selectWorkspacePath(path)
     if (navigated !== false) closeChangeReview()
@@ -610,14 +716,21 @@ export function ModeRouter(props: ModeRouterProps) {
       selectedFile={selectedFile}
       loreTabActive={activeTab?.kind === 'lore'}
       revealRequest={outlineRevealRequest}
+      searchQueryIntent={searchQueryIntent}
       projectExplorerRefreshSignal={projectExplorerRefreshSignal}
       onSetSidebarView={onSetSidebarView}
       onSelectOutlineFile={selectOutlineFile}
       onOpenLoreTab={onOpenLoreTab}
+      onOpenInReference={onOpenReferenceTarget ? openFileInReference : undefined}
       onReferenceFile={onReferenceFile}
       onRevealFile={revealFileInProject}
       onRenameItem={onRenameItem}
       onDeleteItem={onDeleteItem}
+      onInsertManuscriptItem={onInsertManuscriptItem}
+      onDeleteManuscriptItem={onDeleteManuscriptItem}
+      onRenumberChapters={onManuscriptRenumbered ? openChapterRenumber : undefined}
+      onExportTxt={projectId ? openBookExport : undefined}
+      manuscriptRenames={manuscriptRenames}
       onRequestBookSettingCreate={requestBookSettingCreate}
       onSetChapterConfirmed={onSetChapterConfirmed}
       onSelectSearchResult={selectWorkspaceSearchResult}
@@ -666,6 +779,9 @@ export function ModeRouter(props: ModeRouterProps) {
         toolNavigationIntent={toolNavigationIntent}
         readingTypography={readingTypography}
         loreEmpty={loreEmpty}
+        loreItems={loreItems}
+        referencePaneState={referencePaneState}
+        referenceFileLoadStatus={referenceFileLoadStatus}
         onToggleAgent={toggleAgent}
         onCloseReview={closeChangeReview}
         onOpenReviewFile={openReviewFile}
@@ -677,7 +793,14 @@ export function ModeRouter(props: ModeRouterProps) {
         onMoveTab={onMoveTab}
         onEditorFlushHandlerChange={onEditorFlushHandlerChange}
         onOpenLoreLibrary={openLoreLibrary}
+        onReferenceFile={onReferenceFile}
         onReferenceLoreItem={referenceLoreFromWorkspace}
+        onOpenReferenceTarget={onOpenReferenceTarget}
+        onNavigateReferenceHistory={onNavigateReferenceHistory}
+        onSwapReferenceWithPrimary={swapReferenceWithPrimary}
+        onCloseReferencePane={onCloseReferencePane}
+        onRetryReferenceFile={onRetryReferenceFile}
+        onRegisterCenterWidthGetter={onRegisterWritingCenterWidthGetter}
         onSelectFile={selectWorkspacePath}
         onSaveCurrentFile={onSaveCurrentFile}
         onQuoteSelection={onQuoteSelection}
@@ -699,6 +822,7 @@ export function ModeRouter(props: ModeRouterProps) {
             imagePresets={imagePresets}
             loreEmpty={loreEmpty}
             loreItems={loreItems}
+            navigationIntent={interactiveNavigationIntent}
             onRequestLoreInit={requestLoreInit}
             onOpenPresets={() => onSetMode('presets')}
             rightPanelVisible={interactiveRightVisible}
@@ -804,8 +928,56 @@ export function ModeRouter(props: ModeRouterProps) {
           onDismissNotice={onDismissNotice}
         />
         {writingAgent.portal}
+        <BookExportDialog
+          book={exportBookTarget}
+          onClose={() => setExportBookTarget(null)}
+          onBeforeExport={flushBeforeWorkspaceSwitch}
+        />
         <BookStructureDialog book={structureBook} onClose={() => setStructureBook(null)}
           onBeforeApply={flushBeforeWorkspaceSwitch} onApplied={refreshAfterBookStructureChange} />
+        <ChapterRenumberDialog
+          projectId={renumberBook?.project_id ?? null}
+          bookName={renumberBook?.name}
+          structure={summary?.structure}
+          onClose={() => setRenumberBook(null)}
+          onBeforeApply={flushBeforeWorkspaceSwitch}
+          onRunMutation={onRunManuscriptMutation}
+          onApplied={handleRenumberApplied}
+        />
+        <WorkbenchCommandPalette
+          open={commandOpen}
+          onOpenChange={setCommandOpen}
+          mode={mode}
+          settingsOpen={settingsOpen}
+          developerMode={developerMode}
+          projectId={projectId}
+          workspace={workspace}
+          books={books}
+          summary={summary}
+          selectedFile={selectedFile}
+          activeLoreId={activeLoreId}
+          loreItems={loreItems}
+          loreCategories={loreCategories}
+          isStreaming={isStreaming}
+          onSetMode={onSetMode}
+          onToggleSettings={onToggleSettings}
+          onCloseSettings={onCloseSettings}
+          onQuickSwitchBook={quickSwitchBook}
+          onSave={onSave ?? (() => undefined)}
+          onContinueWriting={onContinueWriting ?? (() => undefined)}
+          onOpenGlobalSearch={openGlobalSearchWithQuery}
+          onToggleWritingSidebar={onToggleProjectVisible}
+          onToggleWritingAgent={toggleAgent}
+          referencePaneOpen={referencePaneState.open}
+          canSwapReferencePane={Boolean(activeReferenceTarget)}
+          onToggleReferencePane={onToggleReferencePane}
+          onSwapReferencePane={swapActiveReferenceTarget}
+          onOpenFileInReference={onOpenReferenceTarget ? openFileInReference : undefined}
+          onToggleInteractiveRightPanel={onToggleInteractiveRightPanel}
+          onNavigateInteractive={navigateInteractive}
+          onBeforeNavigate={flushBeforeWorkspaceSwitch}
+          onSnapshotCreated={onSnapshotCreated}
+        />
         </PluginWorkspaceProvider>
       </ToolNavigationProvider>
     </TrajectoryNavigationProvider>

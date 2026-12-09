@@ -118,7 +118,12 @@ func (s *Service) runScheduledAutoVersion(generation uint64) {
 		s.finishScheduledAutoVersion(generation, retryAfter, done)
 	}()
 
-	result, err := s.maybeCreateTimed(runCtx, settings)
+	var result VersionAutoResult
+	err := s.runWithSnapshotGuard(runCtx, func() error {
+		var createErr error
+		result, createErr = s.maybeCreateTimed(runCtx, settings)
+		return createErr
+	})
 	retryAfter = result.RetryAfter
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {

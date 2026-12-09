@@ -1,6 +1,7 @@
-import { useCallback, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import { AtSign, Copy, CopyPlus, FilePlus2, FolderOpen, FolderSearch, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useId, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { ArrowDownFromLine, ArrowUpFromLine, AtSign, Columns2, Copy, CopyPlus, Download, FilePlus2, FolderOpen, FolderSearch, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Checkbox } from '@/components/ui/checkbox'
 import { toast } from '@/lib/toast'
 import {
   ContextMenu,
@@ -31,12 +32,20 @@ interface OutlineFileActionsProps {
   triggerPlacement?: 'center' | 'top'
   showTrigger?: boolean
   fileOperations?: OutlineFileMenuOperations
+  onOpenInReference?: (path: string) => void
   onReferenceFile?: (path: string) => void
   onRevealFile?: (path: string) => void | Promise<void>
   onRenameItem?: (path: string, newName: string) => Promise<void>
   onDeleteItem?: (path: string) => Promise<void>
+  onDeleteWithRenumber?: (path: string, renumber: boolean) => Promise<void>
+  deleteRenumberLabel?: string
   createChapterLabel?: string
   onCreateChapter?: (volumePath: string) => void
+  insertBeforeLabel?: string
+  onInsertBefore?: (anchorPath: string) => void
+  insertAfterLabel?: string
+  onInsertAfter?: (anchorPath: string) => void
+  onExportTxt?: (targetPath: string) => void
 }
 
 interface OutlineFileAction {
@@ -57,16 +66,30 @@ export function OutlineFileActions({
   triggerPlacement = 'center',
   showTrigger = true,
   fileOperations,
+  onOpenInReference,
   onReferenceFile,
   onRevealFile,
   onRenameItem,
   onDeleteItem,
+  onDeleteWithRenumber,
+  deleteRenumberLabel,
   onCreateChapter,
   createChapterLabel,
+  onInsertBefore,
+  insertBeforeLabel,
+  onInsertAfter,
+  insertAfterLabel,
+  onExportTxt,
 }: OutlineFileActionsProps) {
   const { t } = useTranslation()
   const [renameOpen, setRenameOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [renumberAfterDelete, setRenumberAfterDelete] = useState(true)
+  const renumberCheckboxId = useId()
+  const canDelete = Boolean(onDeleteWithRenumber || onDeleteItem)
+  useEffect(() => {
+    if (deleteOpen) setRenumberAfterDelete(true)
+  }, [deleteOpen])
   const platformPresentation = fileTreeMenuPlatformPresentation()
   const copyPath = (relative: boolean) => {
     const value = relative || !fileOperations?.workspace
@@ -105,15 +128,20 @@ export function OutlineFileActions({
     ...(onRevealFile ? [{ label: t('sidebar.revealInProjectFiles'), icon: <FolderSearch className="h-3.5 w-3.5" />, onSelect: () => { void onRevealFile(path) } }] : []),
     ...(fileOperations?.projectId ? [{ label: t(platformPresentation.revealKey), icon: <FolderOpen className="h-3.5 w-3.5" />, onSelect: revealInFileManager }] : []),
   ])
+  const hasCreateOrInsert = Boolean(onCreateChapter || onInsertBefore || onInsertAfter)
   const actions = compactActions([
     ...(onCreateChapter ? [{ label: t(createChapterLabel || 'planning.create.inVolume'), icon: <FilePlus2 className="h-3.5 w-3.5" />, onSelect: () => onCreateChapter(path) }] : []),
-    ...(onCreateChapter ? [{ separator: true }] : []),
+    ...(onInsertBefore ? [{ label: t(insertBeforeLabel || 'bookStructure.insertChapterBefore'), icon: <ArrowUpFromLine className="h-3.5 w-3.5" />, onSelect: () => onInsertBefore(path) }] : []),
+    ...(onInsertAfter ? [{ label: t(insertAfterLabel || 'bookStructure.insertChapterAfter'), icon: <ArrowDownFromLine className="h-3.5 w-3.5" />, onSelect: () => onInsertAfter(path) }] : []),
+    ...(hasCreateOrInsert ? [{ separator: true }] : []),
+    ...(onOpenInReference ? [{ label: t('sidebar.openInReference'), icon: <Columns2 className="h-3.5 w-3.5" />, onSelect: () => onOpenInReference(path) }] : []),
     ...(onReferenceFile ? [{ label: t('sidebar.referenceToChat'), icon: <AtSign className="h-3.5 w-3.5" />, onSelect: () => onReferenceFile(path) }] : []),
-    ...(onReferenceFile && commonActions.length > 0 ? [{ separator: true }] : []),
+    ...(onExportTxt ? [{ label: t('home.exportTxt'), icon: <Download className="h-3.5 w-3.5" />, onSelect: () => onExportTxt(path) }] : []),
+    ...((onOpenInReference || onReferenceFile || onExportTxt) && commonActions.length > 0 ? [{ separator: true }] : []),
     ...commonActions,
-    ...(onRenameItem || onDeleteItem ? [{ separator: true }] : []),
+    ...(onRenameItem || canDelete ? [{ separator: true }] : []),
     ...(onRenameItem ? [{ label: t('sidebar.renameFile'), icon: <Pencil className="h-3.5 w-3.5" />, onSelect: () => setRenameOpen(true) }] : []),
-    ...(onDeleteItem ? [{ label: t('sidebar.delete'), icon: <Trash2 className="h-3.5 w-3.5" />, shortcut: platformPresentation.delete, danger: true, onSelect: () => setDeleteOpen(true) }] : []),
+    ...(canDelete ? [{ label: t('sidebar.delete'), icon: <Trash2 className="h-3.5 w-3.5" />, shortcut: platformPresentation.delete, danger: true, onSelect: () => setDeleteOpen(true) }] : []),
   ])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -124,7 +152,7 @@ export function OutlineFileActions({
       copyPath(event.shiftKey)
       return
     }
-    if ((event.key === 'Delete' || (event.key === 'Backspace' && command)) && onDeleteItem) {
+    if ((event.key === 'Delete' || (event.key === 'Backspace' && command)) && canDelete) {
       event.preventDefault()
       event.stopPropagation()
       setDeleteOpen(true)
@@ -179,12 +207,29 @@ export function OutlineFileActions({
           onSubmit={(newName) => onRenameItem(path, newName)}
         />
       ) : null}
-      {onDeleteItem && deleteOpen ? (
+      {canDelete && deleteOpen ? (
         <DeleteConfirmDialog
           open={deleteOpen}
           path={path}
+          detailContent={onDeleteWithRenumber ? (
+            <label
+              htmlFor={renumberCheckboxId}
+              className="flex cursor-pointer items-center gap-2 text-xs text-[var(--nova-text-muted)] select-none"
+            >
+              <Checkbox
+                id={renumberCheckboxId}
+                checked={renumberAfterDelete}
+                onCheckedChange={(checked) => setRenumberAfterDelete(checked === true)}
+              />
+              <span>{t(deleteRenumberLabel || 'bookStructure.deleteRenumberChapters')}</span>
+            </label>
+          ) : undefined}
           onOpenChange={setDeleteOpen}
-          onConfirm={() => onDeleteItem(path)}
+          onConfirm={() => (
+            onDeleteWithRenumber
+              ? onDeleteWithRenumber(path, renumberAfterDelete)
+              : onDeleteItem!(path)
+          )}
         />
       ) : null}
     </>

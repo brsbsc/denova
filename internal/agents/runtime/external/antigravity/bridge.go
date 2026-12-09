@@ -37,6 +37,7 @@ type toolBridge struct {
 	server              *http.Server
 	mcp                 *mcp.Server
 	ready               chan struct{}
+	readyOnce           sync.Once
 	mu                  sync.Mutex
 	closed              bool
 	workers             sync.WaitGroup
@@ -192,6 +193,12 @@ func listenBridge(ctx context.Context, address string) (net.Listener, error) {
 		listener, err = net.Listen("tcp", address)
 	}
 	return listener, err
+}
+
+func (b *toolBridge) markReady() {
+	b.readyOnce.Do(func() {
+		close(b.ready)
+	})
 }
 
 func (b *toolBridge) close() error {

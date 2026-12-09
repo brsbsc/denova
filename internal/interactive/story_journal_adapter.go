@@ -46,6 +46,9 @@ func (s *Store) openStoryJournalLocked(storyID string, allowMigrate bool) (*stor
 			return nil, err
 		}
 	}
+	if _, err := s.migrateReleasedStoryContinuationJournal(storyID); err != nil {
+		return nil, err
+	}
 	meta, err := readStoryJournalHeader(s.storyPath(storyID))
 	if err != nil {
 		return nil, err
