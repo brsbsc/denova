@@ -3,10 +3,10 @@
 !docker/entrypoint.py
 !docker/prepare-data.sh
 !dist/
-!dist/upstream/
-!dist/upstream/amd64/
-!dist/upstream/amd64/denova/
-!dist/upstream/amd64/denova/**
-!dist/upstream/arm64/
-!dist/upstream/arm64/denova/
-!dist/upstream/arm64/denova/**
+!dist/docker/
+!dist/docker/amd64/
+!dist/docker/amd64/denova/
+!dist/docker/amd64/denova/**
+!dist/docker/arm64/
+!dist/docker/arm64/denova/
+!dist/docker/arm64/denova/**

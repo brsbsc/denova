@@ -1,31 +1,27 @@
-# Upstream releases and GHCR images
+# Container builds and GHCR publishing
 
-This fork checks the latest stable `alfredxw/denova` release at minute 23 of every hour (UTC) through `.github/workflows/sync-upstream-release.yml`. Scheduled runs may be delayed. Only `vMAJOR.MINOR.PATCH` releases are accepted; prereleases are excluded. The workflow does not merge upstream branches.
+This repository builds and publishes multi-architecture Docker images (`linux/amd64`, `linux/arm64`) strictly from its own source to `ghcr.io/brsbsc/denova`. It does not build Windows/macOS installers or desktop packages, and it does not create GitHub Releases.
 
-## Enable publishing
+## Publishing workflows
 
-1. Push these changes to the default `master` branch of `BRSBSC/denova`.
-2. Enable workflows in the fork's **Actions** tab. If the initial push did not start a run, select **Sync upstream release and publish GHCR → Run workflow**.
-3. Allow `packages: write` for the built-in `GITHUB_TOKEN`. No separate PAT or `contents: write` permission is needed, and no GitHub Releases are created or modified. Organization restrictions may require administrator changes. If the GHCR package already exists, grant this repository access under the package's Actions access settings.
-4. After the first publication, check **Packages → denova → Package settings**. Set visibility to Public for anonymous pulls; a public source repository does not guarantee a public package.
-5. Check the Actions logs and Summary for successful image publication. GitHub may disable scheduled workflows in inactive public repositories; re-enable them in Actions when needed.
+Two Linux-only (`ubuntu-latest`) workflows handle GHCR publication using the built-in `GITHUB_TOKEN` (requiring only `packages: write`, with no separate PAT):
 
-Images are published as `ghcr.io/brsbsc/denova:v0.4.5` (example), supporting `linux/amd64` and `linux/arm64`. Upstream sync publishes versioned Docker images only and never creates GitHub Releases; `ghcr.io/brsbsc/denova:latest` is moved only by this fork's source releases, described below. The publishing job is restricted to `BRSBSC/denova`. Other forks must adjust the repository condition and Compose image address.
+1. **`Release` (`.github/workflows/release.yml`)**: Triggered by pushing a `v*` tag (such as `v0.9.0` or `v0.9.0fix1`) or via manual `workflow_dispatch`.
+   - Verifies that the exact tagged commit passed full Linux CI (`Full CI`) and downloads its tested frontend artifact, dispatching and waiting for a full run if none exists.
+   - Runs `scripts/build-github-release.sh` for `linux-x64` and `linux-arm64` only, compiling `denova` with the embedded frontend and bundling Skills, bundled ripgrep, and licenses (without `denova-updater`).
+   - Extracts bundles into `dist/docker/{amd64,arm64}`, builds both `linux/amd64` and `linux/arm64`, and runs `docker/smoke-test.sh` against each architecture: version check, HTTP frontend, unauthenticated access rejection, login and settings access, managed external Agent CLI & web OAuth metadata, `/data/.local/bin` permissions, absence of `denova-updater`, non-root execution (UID `10001`), and configuration/session persistence across restart.
+   - After both architectures pass smoke tests, pushes `ghcr.io/brsbsc/denova:<tag>` (and moves `ghcr.io/brsbsc/denova:latest` unless opted out on manual dispatch) with `org.opencontainers.image.revision` recording the exact source commit.
+2. **`Publish Docker image` (`.github/workflows/docker-image.yml`)**: Manual `workflow_dispatch` workflow to build, smoke-test, and publish `linux/amd64` and `linux/arm64` images for an existing verified Git tag without re-running the Full CI gate.
 
-## Publication and retries
+## First-time setup
 
-- Download only `checksums.txt` and the Linux bundles (`denova*-linux-*.tar.gz`) from the upstream release and verify every archive against `checksums.txt`. Missing Linux architectures, checksum failures, or unsafe archive paths stop publication.
-- Package the released Linux bundles without recompiling the application. Preserve the frontend, Skills, updater, and license. Add Bash, Git, curl, Python, and ripgrep. The image stays lightweight without preinstalling external Agent CLIs (Antigravity CLI, Claude Code, Codex), which can be installed on demand into the data volume from web settings; additional language toolchains require an extended image.
-- Application source fixes must first be included in the Linux bundle used by the image. Pushing an application patch to this fork or forcing a rebuild of the original version does not compile that patch into the image. Sync an upstream release containing the fix, or separately build and verify a patched bundle and image.
-- Build and test both architectures: version, HTTP frontend, rejection of unauthenticated access, login, settings access, `/data/.local/bin` permissions, and configuration/session persistence after restart (fork source builds also assert managed external Agent CLI and web OAuth availability). Push the version image only after these tests pass, attaching `io.denova.upstream.mirror` and `io.denova.upstream.digest` OCI labels for idempotency.
-- Synchronization checks GHCR OCI labels directly: if the target tag already exists without `io.denova.upstream.mirror` (meaning it was published from this fork's source, such as `v0.8.0`), mirroring always skips it. Mirroring never moves `latest` and never creates GitHub Releases.
-- Scheduled runs process only the current latest release, not all historical releases. Enter a manual `tag` to backfill a version. Enable `force` to rebuild a mirrored upstream image. Pushing container or synchronization changes to `master` also checks and rebuilds if applicable.
-
-The entire pipeline targets Docker images only, with no desktop installers and no GitHub Releases.
+1. Enable workflows in the repository's **Actions** tab and allow `packages: write` for `GITHUB_TOKEN`. If the GHCR package already exists, grant this repository access under the package's **Actions access** settings.
+2. After the first publication, inspect **Packages → denova → Package settings** and set visibility to Public for anonymous pulls (a public repository does not automatically make its package public).
+3. Publishing jobs are gated to `brsbsc/denova`. Other forks must update the repository condition in the workflows and the Compose image address.
 
 ## Run the container
 
-Create `docker/.env` (ignored by Git) with initial credentials:
+Create `docker/.env` at the repository root (ignored by Git) with initial credentials:
 
 ```dotenv
 DENOVA_USERNAME=admin
@@ -47,7 +43,7 @@ The image enables container-adapted external runtime sandboxing (`DENOVA_CONTAIN
 
 The first startup writes network settings and a bcrypt password hash only when no user `config.toml` exists. Existing settings are never replaced. Environment credentials initialize a new volume only; change subsequent passwords through application settings. Imported configurations must enable `allow_lan_access` and provide `remote_access_username` and `remote_access_password_hash`. Disabling LAN access in the application makes the container port unreachable.
 
-Upgrade by replacing the container while keeping its data volume. Do not use the in-app updater to modify image binaries. Do not run `down -v`, which deletes the volume.
+Upgrade by pulling the new image and recreating the container while keeping its data volume. Do not run `down -v`, which deletes the volume:
 
 ```sh
 docker compose --env-file docker/.env -f docker/compose.yml pull
@@ -56,23 +52,17 @@ docker compose --env-file docker/.env -f docker/compose.yml up -d
 
 To roll back, select an earlier `DENOVA_IMAGE_TAG` and recreate the container. Back up the data volume before upgrades: rolling back an image does not reverse data migrations.
 
-## Source fixes published by this fork
-
-The `Release` workflow builds source from each `v*` tag rather than using upstream bundles. It verifies full Linux CI for the same commit, packages only the `linux-amd64` and `linux-arm64` bundles needed for the container, builds and smoke-tests both Docker architectures, and pushes the version tag and `latest` (without building Windows/macOS installers or desktop packages). The image revision label records the actual source commit.
-
-The `v0.8.0fix5` image is `ghcr.io/brsbsc/denova:v0.8.0fix5`. Set `DENOVA_IMAGE_TAG=v0.8.0fix5` in `docker/.env` and run the update commands above. `latest` always references the most recent source release and is unaffected by mirroring. To run an unmodified upstream build, set `DENOVA_IMAGE_TAG` to the upstream version (for example `v0.5.1`). A version this fork releases itself (such as `v0.8.0`) is always this fork's source build; mirroring skips that upstream version.
-
-Mirroring continues to process upstream stable releases and publishes the version image of a newer upstream version later, without changing `latest` or creating GitHub Releases.
-
 ## Validation
 
+Local verification and standard CI run the Linux bundle packaging tests, container entrypoint unit tests, and shell syntax checks:
+
 ```sh
-python -B -m unittest discover -s scripts -p test_sync_upstream_release.py
-python -B -m unittest discover -s docker -p test_entrypoint.py
+bash scripts/build-github-release_test.sh
+python3 -B -m unittest discover -s docker -p test_entrypoint.py
 bash -n docker/smoke-test.sh
 sh -n docker/prepare-data.sh
 ```
 
-The publishing workflow performs actual builds and smoke tests with isolated volumes for both architectures. It does not use development services, real model credentials, or user data. Pull requests run script tests and syntax checks only; they do not publish images.
+The publishing workflows perform actual multi-arch image builds and smoke tests with isolated volumes for both architectures. They do not use development services, real model credentials, or user data.
 
-References: [GitHub Container registry permissions and visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry), [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/), [GitHub scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+References: [GitHub Container registry permissions and visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry), [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/).

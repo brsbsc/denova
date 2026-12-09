@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url'
 // and promotional images are excluded.
 const independent = /^(docs\/|img\/|(?:README(?:\.en)?|AGENTS|CHANGELOG|CONTRIBUTING)\.md$|LICENSE$|\.gitignore$)/
 const manifests = /^(agent\/)?go\.(mod|sum)$/
-const updater = /^(internal\/(update|hostruntime|localfs|portablepath|buildinfo)\/|cmd\/denova-updater\/)/
 
 export function planCI(files, full, explicit) {
   const workflow = files.some(file => file.startsWith('.github/'))
@@ -28,7 +27,6 @@ export function planCI(files, full, explicit) {
     manifests: full || dependencies,
     go_modules: modules,
     unit: full || workflow || files.some(file => file.startsWith('web/')),
-    updater: full || workflow || dependencies || files.some(file => updater.test(file)),
     browser_shards: browserFull ? [1, 2, 3] : [1],
     shard_count: browserFull ? 3 : 1,
   }

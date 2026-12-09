@@ -17,14 +17,6 @@ nova-windows-test/
 nova-test.exe
 data/
 web/node_modules/
-desktop/node_modules/
-desktop/build/
-/mygo.json
-desktop/dist/
-desktop/assets/icon.icns
-desktop/assets/icon.ico
-desktop/assets/tray.png
-desktop/assets/icon.png
 web/dist/
 web/playwright-report/
 web/test-results/
@@ -47,10 +39,8 @@ docker/.env
 !docs/skills-library.md
 !docs/lore-index.md
 !docs/automatic-updates.md
-!docs/desktop-distribution.md
 !docs/speech.md
 !docs/analytics.md
-!docs/website.md
 .worktrees/
 .pnpm-store/
 .DS_Store

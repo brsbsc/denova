@@ -56,10 +56,9 @@ jobs:
           for arch in amd64 arm64; do
             target=linux-x64
             if [[ "$arch" == arm64 ]]; then target=linux-arm64; fi
-            mkdir -p "dist/upstream/$arch"
-            tar -xzf "dist/github-release/denova-webui-$RELEASE_TAG-$target.tar.gz" -C "dist/upstream/$arch"
-            test -x "dist/upstream/$arch/denova/denova"
-            test -x "dist/upstream/$arch/denova/denova-updater"
+            mkdir -p "dist/docker/$arch"
+            tar -xzf "dist/github-release/denova-webui-$RELEASE_TAG-$target.tar.gz" -C "dist/docker/$arch"
+            test -x "dist/docker/$arch/denova/denova"
           done
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4

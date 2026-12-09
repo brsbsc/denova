@@ -62,7 +62,7 @@
 | --- | --- | --- |
 | macOS | `./scripts/bootstrap.sh fe` / `be`；后端重启用 `./scripts/restart-backend.sh` | `./scripts/build.sh` |
 | WSL | 同上，在 WSL 内执行并确认 Go、Node、pnpm 来自 Linux 环境 | `./scripts/build.sh`，默认生成 Linux 产物 |
-| Windows PowerShell | 前端 `pnpm --dir web dev`；后端 `go run ./cmd/denova --dev-mode --no-open`；整体重启用 `.\scripts\restart-dev.ps1` | 暂无 PowerShell 打包入口；通过 Bash 发布脚本 `scripts/build-github-release.sh` 或发布 CI 生成 Windows 包 |
+| Windows PowerShell | 前端 `pnpm --dir web dev`；后端 `go run ./cmd/denova --dev-mode --no-open`；整体重启用 `.\scripts\restart-dev.ps1` | 暂无 PowerShell 打包入口；通过 Bash 脚本 `scripts/build-github-release.sh` 构建 Linux 容器发行包，或由发布 CI 构建多架构 Docker 镜像 |
 
 - `restart-dev.ps1` 会停止前后端进程树，仅在确需整体重启时使用，不作为仅重启后端的替代。操作进程前确认其归属，不干扰其他仓库或环境的实例。
 - 仓库自动化测试入口可管理隔离测试服务：使用独立数据与端口，负责退出清理，不复用开发后端或真实 `DENOVA_DIR`。人工验证允许使用用户默认模型配置。
@@ -75,14 +75,14 @@
 - 前端可见变更必须打开页面验证；布局变化时检查窄屏、宽屏、长文本和空数据。核心重构或较大前端改动需回归写作与游戏核心链路。开发优先应用内浏览器，系统验证用 Playwright，需要真实登录态用 Chrome；工具不可用时使用等价能力并说明未验证项。
 - Go 有根目录与 `agent/` 两个 module：小改动先对受影响 package 运行 `go test`、`go vet`；跨 package、持久化或核心流程变更扩大到相关 module 的 `go test ./...`、`go vet ./...`，全量与发布验证覆盖两者。仅依赖变更时在相关 module 执行 `go mod tidy` 并检查 diff；清单核验用 `go mod tidy -diff`，不作为每次编译前的固定修改步骤。
 - 前端入口为 `pnpm --dir web test:unit`、`test:browser`、`test:e2e`，全量用 `pnpm --dir web test`；本地化检查用 `pnpm --dir web check:i18n`。命令定义以 `web/package.json` 为准。
-- 编译检查不等于完整打包；完整构建需包含主程序、updater、前端与内嵌资源、Skills 和 ripgrep。路径、文件锁、进程、PTY、安装和更新等平台相关改动需目标环境验证；交叉编译或 WSL 通过不代表 Windows 原生运行通过。
+- 编译检查不等于完整打包；完整构建需包含主程序、前端与内嵌资源、Skills 和 ripgrep。路径、文件锁、进程、PTY、安装和更新等平台相关改动需目标环境验证；交叉编译或 WSL 通过不代表 Windows 原生运行通过。
 - 最终简明说明改动、结果和实际验证的平台、检查项；无法自动化或缺少目标环境时说明手动范围、未验证项与风险。
 
 # 文档与发布
 
 - 除非用户指定，文档默认放 `docs/`。代码、测试和本文件的长期不变量是事实源；旧文档不得覆盖本文件的不变量。只保留仍有独立阅读价值的文档，及时删除已被实现覆盖的设计稿。
 - `CHANGELOG.md` 的 `Unreleased` 以最近 Release 为基线，只记录重大用户功能、已发布核心流程的重要修复和已发布用户数据的不兼容变化；不记录内部重构、测试、文案、细节 UI 或未发布格式变化。遵循 Keep a Changelog，保留简短中英文摘要，发布前压缩。
-- 发布时同步 `web/package.json` 与 `desktop/package.json` 版本号、`CHANGELOG.md`、`README.md`、`README.en.md` 并创建对应 Git tag；GitHub Release notes 简述用户可感知变化，不复制完整 changelog。Desktop 仅构建 macOS arm64 与 Windows x64，原生构建和签名要求见 `docs/desktop-distribution.md`。
+- 发布时同步 `web/package.json` 版本号、`CHANGELOG.md`、`README.md`、`README.en.md` 并创建对应 Git tag，由 `Release` 工作流构建并发布 `linux/amd64` 与 `linux/arm64` 多架构 GHCR 镜像（不构建 Desktop 或原生安装包，不创建 GitHub Releases）。详见 `docs/container-publishing.md`。
 - PR 标题与 Commit Message 使用英文。
 
 # LESSONS

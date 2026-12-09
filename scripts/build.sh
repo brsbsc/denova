@@ -35,9 +35,6 @@ fi
 echo "==> 编译 denova"
 go build ${EMBED_TAG} -ldflags "-X denova/internal/buildinfo.Version=${VERSION}" -o "${OUTPUT_DIR}/denova" ./cmd/denova/
 
-echo "==> 编译 denova-updater"
-go build -ldflags "-X denova/internal/buildinfo.Version=${VERSION}" -o "${OUTPUT_DIR}/denova-updater" ./cmd/denova-updater/
-
 echo "==> 打包内置 ripgrep"
 RIPGREP_GOOS="$(go env GOOS)"
 RIPGREP_GOARCH="$(go env GOARCH)"

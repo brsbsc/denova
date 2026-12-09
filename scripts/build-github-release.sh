@@ -18,8 +18,7 @@ if [[ -z "${VERSION}" ]]; then
   fi
 fi
 
-# A fork's release updates from the fork's own releases. GitHub Actions sets
-# GITHUB_REPOSITORY; other builds keep the default compiled into the binary.
+# GitHub Actions sets GITHUB_REPOSITORY; other builds keep the default compiled into the binary.
 RELEASE_REPOSITORY="${GITHUB_REPOSITORY:-alfredxw/denova}"
 if [[ ! "${RELEASE_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
   echo "Error: invalid GITHUB_REPOSITORY: ${RELEASE_REPOSITORY}" >&2
@@ -30,27 +29,9 @@ if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
   REPOSITORY_LDFLAG=" -X denova/internal/buildinfo.Repository=${GITHUB_REPOSITORY}"
 fi
 
-INCLUDE_DESKTOP="${DENOVA_RELEASE_DESKTOP:-}"
-if [[ -z "${INCLUDE_DESKTOP}" ]]; then
-  if [[ -n "${DENOVA_DESKTOP_UPDATE_PUBLIC_KEY:-}" ]]; then
-    INCLUDE_DESKTOP="true"
-  elif [[ -n "${GITHUB_REPOSITORY:-}" && "${GITHUB_REPOSITORY}" != "alfredxw/denova" ]]; then
-    INCLUDE_DESKTOP="false"
-  else
-    INCLUDE_DESKTOP="true"
-  fi
-fi
-if [[ "${INCLUDE_DESKTOP}" != "true" && "${INCLUDE_DESKTOP}" != "false" ]]; then
-  echo "Error: invalid DENOVA_RELEASE_DESKTOP: ${INCLUDE_DESKTOP}" >&2
-  exit 1
-fi
-
 TARGETS=(
-  "darwin-arm64:darwin:arm64:denova:denova-updater:tar.gz"
-  "darwin-x64:darwin:amd64:denova:denova-updater:tar.gz"
-  "linux-arm64:linux:arm64:denova:denova-updater:tar.gz"
-  "linux-x64:linux:amd64:denova:denova-updater:tar.gz"
-  "windows-x64:windows:amd64:denova.exe:denova-updater.exe:zip"
+  "linux-arm64:linux:arm64"
+  "linux-x64:linux:amd64"
 )
 
 require_command() {
@@ -131,90 +112,6 @@ validate_release_metadata() {
   fi
 }
 
-write_release_notes() {
-  if [[ "${VERSION}" == "dev" ]]; then
-    cat > "${DIST_DIR}/RELEASE_NOTES.md" <<'EOF'
-# Denova development build
-
-Built from the current working tree for local validation. See the Unreleased section of CHANGELOG.md for changes. This archive has not been published as a release.
-EOF
-    return
-  fi
-  local release_tag
-  release_tag="v$(release_version_without_prefix)"
-  {
-    echo "# Denova ${release_tag}"
-    if [[ "${INCLUDE_DESKTOP}" == "true" ]]; then
-      cat <<'EOF'
-
-## Desktop / 桌面版（推荐）
-
-| System / 系统 | Download / 下载 |
-| --- | --- |
-| macOS Apple Silicon | [Download DMG / 下载 DMG](https://github.com/@REPO@/releases/download/@TAG@/denova-desktop-@TAG@-macos-arm64.dmg) |
-| Windows x64 | [Download installer / 下载安装器](https://github.com/@REPO@/releases/download/@TAG@/denova-desktop-@TAG@-windows-x64-setup.exe) |
-
-macOS 13 or later (Apple Silicon): open the DMG and drag Denova into Applications. Windows x64: run the EXE installer.
-
-macOS 13 及以上（Apple Silicon）打开 DMG，将 Denova 拖入 Applications；Windows x64 运行 EXE 安装器。
-
-Desktop v0.7.0 and v0.7.1: install this version manually once to switch to the separate automatic-update feed. Keep your existing data folder. WebUI v0.7.1 can still update automatically.
-
-v0.7.0、v0.7.1 桌面版需手动安装本版一次，以切换自动更新通道；继续使用原数据目录。v0.7.1 WebUI 可继续自动升级。
-
-If Desktop cannot start, install this version manually and select your existing data folder.
-
-如果旧版桌面程序无法启动，直接安装本版并选择原数据目录即可。
-
-This Beta has no platform code signing or macOS notarization. Your system may require permission on first launch. Desktop updates verify package signatures.
-
-当前 Beta 未做平台代码签名或 macOS 公证，首次打开可能需要在系统安全设置中允许运行；桌面更新仍校验更新包签名。
-
-<details>
-<summary>WebUI · Browser interface / 浏览器版</summary>
-EOF
-    else
-      cat <<'EOF'
-
-## WebUI · Browser interface / 浏览器版
-EOF
-    fi
-    cat <<'EOF'
-
-Run the downloaded program on your computer or server, then open its address in a browser. WebUI is a downloadable application, not a hosted website.
-
-在本机或服务器运行下载的程序，再通过浏览器访问。WebUI 需要下载运行，不是在线托管网站。
-
-| System / 系统 | Download / 下载 |
-| --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/@REPO@/releases/download/@TAG@/denova-webui-@TAG@-macos-arm64.tar.gz) |
-| macOS Intel | [tar.gz](https://github.com/@REPO@/releases/download/@TAG@/denova-webui-@TAG@-macos-x64.tar.gz) |
-| Windows x64 | [zip](https://github.com/@REPO@/releases/download/@TAG@/denova-webui-@TAG@-windows-x64.zip) |
-| Linux x64 | [tar.gz](https://github.com/@REPO@/releases/download/@TAG@/denova-webui-@TAG@-linux-x64.tar.gz) |
-| Linux ARM64 | [tar.gz](https://github.com/@REPO@/releases/download/@TAG@/denova-webui-@TAG@-linux-arm64.tar.gz) |
-
-macOS / Linux:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/@REPO@/@TAG@/scripts/install.sh | sh
-```
-
-Or verify the archive against `checksums.txt`, extract it, and run `denova` (`denova.exe` on Windows).
-
-也可以使用 `checksums.txt` 校验压缩包，解压后运行 `denova`（Windows 为 `denova.exe`）。
-EOF
-    if [[ "${INCLUDE_DESKTOP}" == "true" ]]; then
-      printf '\n</details>\n'
-    fi
-    cat <<'EOF'
-
-## Changes / 变化
-
-EOF
-    extract_release_brief "${release_tag}" < CHANGELOG.md
-  } | sed -e "s|@REPO@|${RELEASE_REPOSITORY}|g" -e "s|@TAG@|${release_tag}|g" > "${DIST_DIR}/RELEASE_NOTES.md"
-}
-
 require_command go
 require_command node
 require_command tar
@@ -235,7 +132,7 @@ if [[ "${TARGET}" != all ]]; then
   TARGETS=("${selected[@]}")
 fi
 
-echo "==> Building GitHub Release assets version=${VERSION} target=${TARGET}"
+echo "==> Building Linux Docker bundles version=${VERSION} target=${TARGET}"
 cd "${ROOT_DIR}"
 validate_release_metadata
 if [[ -z "${DENOVA_RELEASE_FRONTEND_DIR:-}" ]]; then
@@ -256,9 +153,8 @@ cp -R "${FRONTEND_DIR}" "${ROOT_DIR}/internal/webfs/dist"
 
 echo "==> Compiling and packaging"
 for target in "${TARGETS[@]}"; do
-  IFS=":" read -r key goos goarch exe updater_exe archive_type <<<"${target}"
-  asset_platform="${key/darwin-/macos-}"
-  package_name="denova-webui-${VERSION}-${asset_platform}"
+  IFS=":" read -r key goos goarch <<<"${target}"
+  package_name="denova-webui-${VERSION}-${key}"
   package_dir="${BUILD_DIR}/${package_name}/denova"
   rm -rf "${BUILD_DIR}/${package_name}"
   mkdir -p "${package_dir}"
@@ -266,21 +162,14 @@ for target in "${TARGETS[@]}"; do
   echo "  -> ${key}"
   binary_version="${VERSION#v}"
   CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
-    go build -tags embedweb -trimpath -ldflags "-s -w -X denova/internal/buildinfo.Version=${binary_version}${REPOSITORY_LDFLAG}" -o "${package_dir}/${exe}" ./cmd/denova
-  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
-    go build -trimpath -ldflags "-s -w -X denova/internal/buildinfo.Version=${binary_version}" -o "${package_dir}/${updater_exe}" ./cmd/denova-updater
+    go build -tags embedweb -trimpath -ldflags "-s -w -X denova/internal/buildinfo.Version=${binary_version}${REPOSITORY_LDFLAG}" -o "${package_dir}/denova" ./cmd/denova
 
   go run ./scripts/ripgrep-assets \
     -target "${key}" \
     -destination "${package_dir}"
 
-  if [[ "${goos}" != "windows" ]]; then
-    chmod 0755 "${package_dir}/${exe}"
-    chmod 0755 "${package_dir}/${updater_exe}"
-  fi
+  chmod 0755 "${package_dir}/denova"
 
-  # v0.5.1 requires this directory before invoking the new updater. It does not
-  # require files inside it. New releases serve their embedded frontend only.
   mkdir -p "${package_dir}/web"
   cp -R "${ROOT_DIR}/skills" "${package_dir}/skills"
   copy_if_exists "${ROOT_DIR}/config.toml" "${package_dir}/"
@@ -289,37 +178,18 @@ for target in "${TARGETS[@]}"; do
   copy_if_exists "${ROOT_DIR}/CHANGELOG.md" "${package_dir}/"
   copy_if_exists "${ROOT_DIR}/LICENSE" "${package_dir}/"
 
-  if [[ "${archive_type}" == "zip" ]]; then
-    rm -f "${DIST_DIR}/${package_name}.zip"
-    (
-      cd "${BUILD_DIR}/${package_name}"
-      if command -v zip >/dev/null 2>&1; then
-        zip -qr "${DIST_DIR}/${package_name}.zip" denova
-      elif command -v python3 >/dev/null 2>&1; then
-        python3 -m zipfile -c "${DIST_DIR}/${package_name}.zip" denova
-      elif command -v python >/dev/null 2>&1; then
-        python -m zipfile -c "${DIST_DIR}/${package_name}.zip" denova
-      else
-        echo "Error: zip or Python is required to create the Windows archive" >&2
-        exit 1
-      fi
-    )
-  else
-    (
-      cd "${BUILD_DIR}/${package_name}"
-      tar -czf "${DIST_DIR}/${package_name}.tar.gz" denova
-    )
-  fi
+  (
+    cd "${BUILD_DIR}/${package_name}"
+    tar -czf "${DIST_DIR}/${package_name}.tar.gz" denova
+  )
 done
 
 echo "==> Writing checksums.txt"
 : > "${DIST_DIR}/checksums.txt"
-for file in "${DIST_DIR}"/denova-webui-"${VERSION}"-*; do
+for file in "${DIST_DIR}"/denova-webui-"${VERSION}"-*.tar.gz; do
   [[ -f "${file}" ]] || continue
   checksum_file "${file}" >> "${DIST_DIR}/checksums.txt"
 done
 
-write_release_notes
-
-echo "==> GitHub Release assets ready: ${DIST_DIR}"
+echo "==> Linux Docker bundles ready: ${DIST_DIR}"
 find "${DIST_DIR}" -maxdepth 1 -type f -print | sort

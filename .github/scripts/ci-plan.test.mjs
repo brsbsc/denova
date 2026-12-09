@@ -26,15 +26,13 @@ test('independent changes keep the required check without product jobs', () => {
   assert.equal(plan.code, false)
   assert.deepEqual(plan.go_modules, [])
   assert.equal(plan.unit, false)
-  assert.equal(plan.updater, false)
 })
 
-test('frontend changes do not run Go or updater suites', () => {
+test('frontend changes do not run Go suites', () => {
   const plan = planCI(['web/src/App.tsx', 'README.md'], false)
   assert.equal(plan.code, true)
   assert.deepEqual(plan.go_modules, [])
   assert.equal(plan.unit, true)
-  assert.equal(plan.updater, false)
   // Every browser journey is reachable from frontend changes.
   assert.equal(plan.browser_full, true)
   assert.deepEqual(plan.browser_shards, [1, 2, 3])
@@ -44,6 +42,7 @@ test('frontend changes do not run Go or updater suites', () => {
 test('backend-only changes keep the scoped smoke browser run', () => {
   const plan = planCI(['internal/app/chat.go'], false)
   assert.equal(plan.code, true)
+  assert.deepEqual(plan.go_modules, ['.'])
   assert.equal(plan.browser_full, false)
   assert.deepEqual(plan.browser_shards, [1])
   assert.equal(plan.shard_count, 1)
@@ -59,15 +58,6 @@ test('Agent and dependency changes also verify the root module consumer', () => 
   for (const file of ['agent/session/session.go', 'agent/go.sum', 'go.mod']) {
     assert.deepEqual(planCI([file], false).go_modules, ['.', 'agent'])
   }
-  assert.equal(planCI(['agent/go.sum'], false).updater, true)
-})
-
-test('updater dependencies retain native platform verification', () => {
-  for (const file of ['internal/update/apply.go', 'internal/localfs/replace.go', 'internal/hostruntime/runtime.go', 'internal/buildinfo/version.go', 'cmd/denova-updater/main.go']) {
-    assert.equal(planCI([file], false).updater, true, file)
-  }
-  assert.equal(planCI(['internal/app/chat.go'], false).updater, false)
-  assert.deepEqual(planCI(['internal/app/chat.go'], false).go_modules, ['.'])
 })
 
 test('Skills and unknown product paths cannot silently bypass checks', () => {
@@ -81,7 +71,6 @@ test('full verification covers every product suite even on a documentation commi
   const plan = planCI(['docs/guide.md'], true)
   assert.equal(plan.code, true)
   assert.equal(plan.unit, true)
-  assert.equal(plan.updater, true)
   assert.equal(plan.manifests, true)
   assert.deepEqual(plan.go_modules, ['.', 'agent'])
   assert.equal(plan.browser_full, true)
@@ -157,7 +146,6 @@ test('explicit manual smoke wins over workflow path inference', () => {
   const plan = planCI(['.github/workflows/ci.yml'], false, true)
   assert.equal(plan.code, true)
   assert.equal(plan.unit, true)
-  assert.equal(plan.updater, true)
   assert.deepEqual(plan.go_modules, ['.', 'agent'])
   assert.equal(plan.browser_full, false)
   assert.deepEqual(plan.browser_shards, [1])
@@ -189,7 +177,6 @@ test('explicit smoke dispatch without a base stays a single shard', () => {
     assert.equal(plan.code, true)
     assert.deepEqual(plan.go_modules, ['.', 'agent'])
     assert.equal(plan.unit, true)
-    assert.equal(plan.updater, true)
     assert.equal(plan.browser_full, false)
     assert.deepEqual(plan.browser_shards, [1])
     assert.equal(plan.shard_count, 1)

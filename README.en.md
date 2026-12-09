@@ -171,7 +171,7 @@ docker rm -f denova
 ```
 
 - Back up the `denova-data` volume before upgrading.
-- Do **not** use the in-app updater inside the container, and do **not** run `docker compose down -v` (which deletes the data volume).
+- Upgrade by pulling the new image and recreating the container; do **not** run `docker compose down -v` (which deletes the data volume).
 - To roll back, set `DENOVA_IMAGE_TAG` back to an older tag and recreate the container (note that rolling back the image does not downgrade migrated data formats).
 
 ## Core Denova Capabilities
@@ -185,7 +185,7 @@ docker rm -f denova
 
 ## Container Build & Publishing
 
-For multi-arch image publishing, CI verification, upstream image sync, and local build instructions, see [Container publishing](docs/container-publishing.en.md).
+For multi-arch image publishing, CI verification, and release workflow details, see [Container publishing](docs/container-publishing.en.md).
 
 ## License
 

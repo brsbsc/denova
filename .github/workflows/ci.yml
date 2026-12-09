@@ -36,7 +36,6 @@ jobs:
       full: ${{ steps.paths.outputs.full }}
       go_modules: ${{ steps.paths.outputs.go_modules }}
       unit: ${{ steps.paths.outputs.unit }}
-      updater: ${{ steps.paths.outputs.updater }}
       browser_full: ${{ steps.paths.outputs.browser_full }}
       browser_shards: ${{ steps.paths.outputs.browser_shards }}
       shard_count: ${{ steps.paths.outputs.shard_count }}
@@ -94,27 +93,13 @@ jobs:
             done
             exit 1
           fi
-      - name: Test installer and packaging
+      - name: Test Docker packaging and entrypoint
         if: matrix.module == '.'
         run: |
-          scripts/install_test.sh
           bash scripts/build-github-release_test.sh
-
-  updater:
-    name: Native updater (linux)
-    needs: changes
-    if: needs.changes.outputs.updater == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            agent/go.sum
-      - run: go test -tags integration ./internal/update
-      - run: go vet ./internal/update
+          python3 -B -m unittest discover -s docker -p test_entrypoint.py
+          bash -n docker/smoke-test.sh
+          sh -n docker/prepare-data.sh
 
   unit:
     name: Frontend checks
@@ -211,7 +196,7 @@ jobs:
   test-build:
     name: Test and build
     if: ${{ always() }}
-    needs: [changes, go, updater, unit, build, browser-tests]
+    needs: [changes, go, unit, build, browser-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Require applicable suites to pass
@@ -219,9 +204,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           GO_MODULES: ${{ needs.changes.outputs.go_modules }}
-          EXPECT_UPDATER: ${{ needs.changes.outputs.updater }}
           GO: ${{ needs.go.result }}
-          UPDATER: ${{ needs.updater.result }}
           UNIT: ${{ needs.unit.result }}
           BUILD: ${{ needs.build.result }}
           BROWSER: ${{ needs.browser-tests.result }}
@@ -229,7 +212,6 @@ jobs:
           test "$CHANGES" = success
           if [[ "$CODE" == true ]]; then
             if [[ "$GO_MODULES" != '[]' ]]; then test "$GO" = success; fi
-            if [[ "$EXPECT_UPDATER" == true ]]; then test "$UPDATER" = success; fi
             for result in "$UNIT" "$BUILD" "$BROWSER"; do
               test "$result" = success
             done

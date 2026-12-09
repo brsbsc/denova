@@ -171,7 +171,7 @@ docker rm -f denova
 ```
 
 - 升级前建议先备份 `denova-data` 数据卷。
-- **不要**在容器内使用应用内置更新器替换程序，也**不要**执行 `docker compose down -v`（会删除数据卷）。
+- 升级请通过拉取新镜像并重建容器完成；**不要**执行 `docker compose down -v`（会删除数据卷）。
 - 回退版本时，将 `DENOVA_IMAGE_TAG` 改回旧标签并重建容器；注意回退镜像不会自动回退已升级的数据格式。
 
 ## Denova 核心能力
@@ -185,7 +185,7 @@ docker rm -f denova
 
 ## 镜像构建与发布说明
 
-关于多架构镜像构建、CI 校验、上游版本同步及本地构建步骤，请参阅 [容器发布说明](docs/container-publishing.md)。
+关于多架构镜像构建、CI 校验及发布流程，请参阅 [容器发布说明](docs/container-publishing.md)。
 
 ## License
 

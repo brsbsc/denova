@@ -21,7 +21,7 @@ printf '## [v1.2.3]\n### Brief / 简要说明\nRelease fixture.\n' > "${TEST_ROO
 printf '<strong>v1.2.3</strong>\n' > "${TEST_ROOT}/README.md"
 cp "${TEST_ROOT}/README.md" "${TEST_ROOT}/README.en.md"
 
-# Exercise real metadata, copying, tar/zip and checksum generation. Substitute
+# Exercise real metadata, copying, tar and checksum generation. Substitute
 # only expensive compilation/downloads; invoking frontend tests is an error.
 cat > "${TEST_ROOT}/fake-bin/go" <<'EOF'
 #!/usr/bin/env bash
@@ -36,13 +36,10 @@ case "$command" in
     ;;
   run)
     while [[ "$1" != -target ]]; do shift; done
-    target="$2"
     while [[ "$1" != -destination ]]; do shift; done
     mkdir -p "$2/tools" "$2/licenses/ripgrep"
-    exe=rg
-    if [[ "$target" == windows-x64 ]]; then exe=rg.exe; fi
-    printf '#!/bin/sh\n# ripgrep fixture\nexit 0\n' > "$2/tools/$exe"
-    chmod 755 "$2/tools/$exe"
+    printf '#!/bin/sh\n# ripgrep fixture\nexit 0\n' > "$2/tools/rg"
+    chmod 755 "$2/tools/rg"
     printf 'license fixture\n' > "$2/licenses/ripgrep/LICENSE-MIT"
     ;;
   *) echo "Unexpected Go command: $command" >&2; exit 1 ;;
@@ -53,12 +50,14 @@ chmod 755 "${TEST_ROOT}/fake-bin/"*
 export PATH="${TEST_ROOT}/fake-bin:${PATH}"
 export DENOVA_RELEASE_FRONTEND_DIR="${TEST_ROOT}/web/dist"
 # Isolate default-repository assertions from inherited GitHub Actions fork env.
-unset GITHUB_REPOSITORY DENOVA_RELEASE_DESKTOP DENOVA_DESKTOP_UPDATE_PUBLIC_KEY
+unset GITHUB_REPOSITORY
 
 bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 > "${TEST_ROOT}/build.log"
 assets="${TEST_ROOT}/dist/github-release"
-test "$(find "${assets}" -maxdepth 1 -name 'denova-*' -type f | wc -l | tr -d ' ')" = 5
-test "$(wc -l < "${assets}/checksums.txt" | tr -d ' ')" = 5
+test "$(find "${assets}" -maxdepth 1 -name 'denova-webui-v1.2.3-*.tar.gz' -type f | wc -l | tr -d ' ')" = 2
+test "$(wc -l < "${assets}/checksums.txt" | tr -d ' ')" = 2
+test ! -e "${assets}/RELEASE_NOTES.md"
+test ! -e "${assets}/install.sh"
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "${assets}" && sha256sum -c checksums.txt)
 else
@@ -68,7 +67,7 @@ mkdir "${TEST_ROOT}/extracted"
 tar -xzf "${assets}/denova-webui-v1.2.3-linux-x64.tar.gz" -C "${TEST_ROOT}/extracted"
 package="${TEST_ROOT}/extracted/denova"
 test -x "${package}/denova"
-test -x "${package}/denova-updater"
+test ! -e "${package}/denova-updater"
 test -x "${package}/tools/rg"
 test -s "${package}/licenses/ripgrep/LICENSE-MIT"
 test -d "${package}/web"
@@ -76,55 +75,32 @@ test -z "$(find "${package}/web" -mindepth 1 -print -quit)"
 cmp "${package}/skills/fixture.md" "${TEST_ROOT}/skills/fixture.md"
 cmp "${TEST_ROOT}/internal/webfs/dist/index.html" "${DENOVA_RELEASE_FRONTEND_DIR}/index.html"
 
-# Repackaging one target must keep other targets and discard stale ZIP entries.
+# Repackaging one Linux target must keep the sibling target and drop removed files.
 rm "${TEST_ROOT}/skills/fixture.md"
-bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 windows-x64 > "${TEST_ROOT}/rebuild.log"
+bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 linux-arm64 > "${TEST_ROOT}/rebuild.log"
 test -s "${assets}/denova-webui-v1.2.3-linux-x64.tar.gz"
-if command -v unzip >/dev/null 2>&1; then
-  unzip -Z1 "${assets}/denova-webui-v1.2.3-windows-x64.zip" > "${TEST_ROOT}/zip.txt"
-else
-  python -m zipfile -l "${assets}/denova-webui-v1.2.3-windows-x64.zip" > "${TEST_ROOT}/zip.txt"
-fi
-grep -q 'denova/denova.exe' "${TEST_ROOT}/zip.txt"
-grep -q 'denova/denova-updater.exe' "${TEST_ROOT}/zip.txt"
-grep -q 'denova/tools/rg.exe' "${TEST_ROOT}/zip.txt"
-if grep -q 'skills/fixture.md' "${TEST_ROOT}/zip.txt"; then exit 1; fi
+tar -tzf "${assets}/denova-webui-v1.2.3-linux-arm64.tar.gz" > "${TEST_ROOT}/arm64.txt"
+grep -q 'denova/denova' "${TEST_ROOT}/arm64.txt"
+grep -q 'denova/tools/rg' "${TEST_ROOT}/arm64.txt"
+if grep -q 'skills/fixture.md' "${TEST_ROOT}/arm64.txt"; then exit 1; fi
+if grep -q 'denova-updater' "${TEST_ROOT}/arm64.txt"; then exit 1; fi
 
+# Reject non-Linux targets, unsafe paths, mismatched metadata, and missing frontend.
+if bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 windows-x64 > /dev/null 2>&1; then exit 1; fi
+if bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 darwin-arm64 > /dev/null 2>&1; then exit 1; fi
 if bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 ../outside > /dev/null 2>&1; then exit 1; fi
 if bash "${TEST_ROOT}/scripts/build-github-release.sh" ../outside > /dev/null 2>&1; then exit 1; fi
 if bash "${TEST_ROOT}/scripts/build-github-release.sh" v9.9.9 > /dev/null 2>&1; then exit 1; fi
-# The current release has no duplicate compatibility archives or installer asset.
-printf '{"version":"0.7.2"}\n' > "${TEST_ROOT}/web/package.json"
-printf '## [v0.7.2]\n### Brief / 简要说明\nRelease fixture.\n' > "${TEST_ROOT}/CHANGELOG.md"
-printf '<strong>v0.7.2</strong>\n' > "${TEST_ROOT}/README.md"
-cp "${TEST_ROOT}/README.md" "${TEST_ROOT}/README.en.md"
-bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.7.2 > "${TEST_ROOT}/current.log"
-test "$(find "${assets}" -maxdepth 1 -name 'denova-*v0.7.2-*' -type f | wc -l | tr -d ' ')" = 5
-test ! -e "${assets}/install.sh"
-test "$(wc -l < "${assets}/checksums.txt" | tr -d ' ')" = 5
-grep -Fq '/v0.7.2/denova-desktop-v0.7.2-macos-arm64.dmg' "${assets}/RELEASE_NOTES.md"
-grep -Fq '/v0.7.2/denova-desktop-v0.7.2-windows-x64-setup.exe' "${assets}/RELEASE_NOTES.md"
-grep -Fq 'https://raw.githubusercontent.com/alfredxw/denova/v0.7.2/scripts/install.sh' "${assets}/RELEASE_NOTES.md"
-for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-x64; do
-  extension=tar.gz
-  if [[ "$target" == windows-x64 ]]; then extension=zip; fi
-  grep -Fq "/v0.7.2/denova-webui-v0.7.2-${target}.${extension}" "${assets}/RELEASE_NOTES.md"
-done
 rm "${DENOVA_RELEASE_FRONTEND_DIR}/index.html"
-if bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.7.2 linux-x64 > /dev/null 2>&1; then exit 1; fi
-test -s "${assets}/denova-webui-v0.7.2-linux-x64.tar.gz"
+if bash "${TEST_ROOT}/scripts/build-github-release.sh" v1.2.3 linux-x64 > /dev/null 2>&1; then exit 1; fi
+test -s "${assets}/denova-webui-v1.2.3-linux-x64.tar.gz"
+
 # Fork hotfix tags need not be semver prereleases; preserve their exact version.
 printf '{"version":"0.5.1fix"}\n' > "${TEST_ROOT}/web/package.json"
 printf '## [v0.5.1fix]\n### Brief / 简要说明\nHotfix fixture.\n' > "${TEST_ROOT}/CHANGELOG.md"
 printf '<strong>v0.5.1fix</strong>\n' > "${TEST_ROOT}/README.md"
 cp "${TEST_ROOT}/README.md" "${TEST_ROOT}/README.en.md"
 printf 'tested frontend\n' > "${DENOVA_RELEASE_FRONTEND_DIR}/index.html"
-bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.5.1fix linux-x64 > "${TEST_ROOT}/hotfix.log"
-test -s "${assets}/denova-webui-v0.5.1fix-linux-x64.tar.gz"
-grep -q '^# Denova v0.5.1fix$' "${assets}/RELEASE_NOTES.md"
-
-# A fork release updates from the fork's own repository. Builds outside GitHub
-# Actions keep the default compiled into the binary.
 unpack_hotfix() {
   rm -rf "${TEST_ROOT:?}/$1"
   mkdir "${TEST_ROOT}/$1"
@@ -133,19 +109,8 @@ unpack_hotfix() {
 GITHUB_REPOSITORY=owner/fork bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.5.1fix linux-x64 > /dev/null
 unpack_hotfix fork
 grep -q -- '-X denova/internal/buildinfo.Repository=owner/fork' "${TEST_ROOT}/fork/denova/denova"
-grep -Fq 'https://github.com/owner/fork/releases/download/v0.5.1fix/denova-webui-v0.5.1fix-linux-x64.tar.gz' "${assets}/RELEASE_NOTES.md"
-grep -Fq 'https://raw.githubusercontent.com/owner/fork/v0.5.1fix/scripts/install.sh' "${assets}/RELEASE_NOTES.md"
-if grep -Fq 'denova-desktop-' "${assets}/RELEASE_NOTES.md"; then exit 1; fi
-if grep -Fq 'alfredxw/denova' "${assets}/RELEASE_NOTES.md"; then exit 1; fi
-GITHUB_REPOSITORY=owner/fork DENOVA_RELEASE_DESKTOP=true bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.5.1fix linux-x64 > /dev/null
-grep -Fq 'https://github.com/owner/fork/releases/download/v0.5.1fix/denova-desktop-v0.5.1fix-macos-arm64.dmg' "${assets}/RELEASE_NOTES.md"
-grep -Fq 'https://github.com/owner/fork/releases/download/v0.5.1fix/denova-desktop-v0.5.1fix-windows-x64-setup.exe' "${assets}/RELEASE_NOTES.md"
-if grep -Fq 'alfredxw/denova' "${assets}/RELEASE_NOTES.md"; then exit 1; fi
-env -u GITHUB_REPOSITORY DENOVA_RELEASE_DESKTOP=false bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.5.1fix linux-x64 > /dev/null
-if grep -Fq 'denova-desktop-' "${assets}/RELEASE_NOTES.md"; then exit 1; fi
 env -u GITHUB_REPOSITORY bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.5.1fix linux-x64 > /dev/null
 unpack_hotfix default
 if grep -q 'buildinfo.Repository' "${TEST_ROOT}/default/denova/denova"; then exit 1; fi
 if GITHUB_REPOSITORY='owner/fork -X main.injected=1' bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.5.1fix linux-x64 > /dev/null 2>&1; then exit 1; fi
-if DENOVA_RELEASE_DESKTOP=invalid bash "${TEST_ROOT}/scripts/build-github-release.sh" v0.5.1fix linux-x64 > /dev/null 2>&1; then exit 1; fi
-printf 'Release packaging tests passed.\n'
+printf 'Linux Docker bundle packaging tests passed.\n'
