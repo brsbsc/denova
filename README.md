@@ -56,13 +56,14 @@
 
 ## Docker 版特性
 
-- **开箱即用的多架构镜像**：提供 `ghcr.io/brsbsc/denova:latest`（以及固定版本标签如 `v0.9.0`），同时支持 `linux/amd64` 与 `linux/arm64`。
-- **非 root 安全运行**：启动脚本自动修复受管数据目录属主后降权至 `UID/GID 10001:10001` 运行，默认启用远程访问密码保护。
+- **开箱即用的多架构镜像**：提供 `ghcr.io/brsbsc/denova:latest`（以及固定版本标签如 `v0.9.0`），同时支持 `linux/amd64` 与 `linux/arm64`；内置 `tini` 进程托管与 HTTP 健康检查（`/api/auth/status`）。
+- **非 root 安全运行**：启动脚本自动修复受管数据目录属主（拒绝符号链接）后降权至 `UID/GID 10001:10001` 运行，默认启用远程访问密码保护。
 - **容器内外部 Agent CLI 托管与网页 OAuth**：
   - 镜像保持轻量（内置 Bash、Git、curl、Python、ripgrep），不预装体积庞大的外部 Agent CLI。
   - 默认开启容器沙箱适配（`DENOVA_CONTAINER_SANDBOX=1`），在标准非特权容器（无需 `--privileged`）下即可运行 **Antigravity CLI（`agy`）**、**Claude Code（`claude`）** 与 **Codex（`codex`）**。
   - 可直接在 **设置 → Agents → 运行时** 中按需下载校验并安装/更新到持久化卷 `/data/.local/bin`，并通过统一 **网页 OAuth** 完成登录与退出登录（凭据持久保存在 `/data` 下，重建容器不丢失），也可在内置终端使用 `agy`、`claude`、`codex` 预设命令。
-  - 支持在 **设置 → 更新** 中开关已安装 CLI 的后台自动更新（每 24 小时检查一次，仅更新已安装的 CLI）。
+  - **Antigravity CLI（`agy`）1× 计费与持久 MCP 桥接**：以会话级隔离 `HOME` 运行默认代理（规避 `agy 1.5.17+` 自定义 `--agent` 的 4× 配额倍率，保持 1× 标准费率），并跨轮次持久化重绑本地 MCP 工作区工具桥接与无密钥环 OAuth 凭据。
+- **纯净容器更新体验**：容器模式下自动禁用宿主机二进制自更新与 GitHub Releases 轮询并隐藏宿主机更新面板（不打包 `denova-updater`），应用升级统一通过拉取新镜像完成；**设置 → 更新** 仅保留容器内已安装外部 Agent CLI 的 24 小时后台自动更新开关，并默认关闭各 CLI 自带自动更新器（`AGY_CLI_DISABLE_AUTO_UPDATE=true`、`DISABLE_AUTOUPDATER=1`）避免冲突。
 - **隐私默认关闭统计**：默认关闭使用统计且无首次启动弹窗，可在 **设置 → 常规** 中随时开关（口径见 [使用统计说明](./docs/analytics.md)）。
 
 ## 快速开始
@@ -126,7 +127,7 @@ docker run -d --name denova \
 - `/data/.denova`：应用配置（`config.toml`）、项目数据、会话与版本记录
 - `/data/log`：运行日志
 - `/data/.local/bin`：通过网页设置按需安装的外部 Agent CLI 二进制
-- `/data/.gemini`、`/data/.claude`（及 `/data/.claude.json`）、`/data/.codex`：各外部 CLI 的 OAuth 登录凭据与配置
+- `/data/.gemini`、`/data/.claude`（及 `/data/.claude.json`）、`/data/.codex`（以及已存在时的 `/data/.local/share/keyrings`）：各外部 CLI 的 OAuth 登录凭据与配置
 
 权限与挂载注意事项：
 
@@ -176,16 +177,16 @@ docker rm -f denova
 
 ## Denova 核心能力
 
-- **小说写作**：Markdown 文档与源码编辑、多文档 Tab、查找替换、大纲与章节细纲、进度追踪、正文评论、修改审阅和现有小说导入。
-- **创作 Agent**：支持 Native、Codex、Claude Code、Grok Build 和 Antigravity CLI，结合选区、项目文件和资料库创作，支持多会话与暂停恢复。详见 [CLI 运行时说明](docs/cli-runtimes.md)。
-- **互动游戏**：分支剧情、故事线切换、行动建议、角色与世界状态、规则检定、剧情规划、语音朗读及资料库舞台演出。
-- **资料库**：自定义分类、文档式索引、`@` 引用与反向引用、正文提及检索，以及多图、音频与封面管理。
-- **创作方案、Skills 与资源中心**：复用叙事/图像风格与规则，通过 Skills 扩展 Agent 能力，支持资源导入导出、版本更新审阅与备份恢复。
-- **插件、图像创作、版本与自动化**：支持插件与自定义游戏扩展、多服务商图像生成、本地版本差异/回滚及定时自动化任务。
+- **小说写作**：Markdown 文档与源码编辑、多文档 Tab、并排参考分屏（对照查看章节、大纲与资料）、行内 AI 流式改写浮层、查找替换、大纲与章节细纲、章节插入与自动/手动重编号（支持全书连续或分卷编号及自动备份）、按卷/章/大纲范围导出 TXT、进度追踪、批注审阅与现有小说导入。
+- **创作 Agent**：支持 Native、Codex、Claude Code、Grok Build 和 Antigravity CLI，结合选区、项目文件和资料库创作，支持多会话、暂停恢复、按轮文件检查点与单轮/单文件撤销，以及提示词缓存写入统计。详见 [CLI 运行时说明](docs/cli-runtimes.md)。
+- **互动游戏**：分支剧情、故事线切换、行动建议、角色与世界状态、规则检定、剧情规划、行内 AI 改写、语音朗读及资料库舞台演出。
+- **资料库与实体透视（Lore Lens）**：自定义分类、文档式索引、`@` 引用与反向引用、写作与游戏正文非破坏式实体高亮透视（悬停/点击速览卡片、关键词别名匹配与划词快速新建资料），以及多图、音频与封面管理。
+- **统一命令面板、创作方案、Skills 与资源中心**：支持 `⌘K` / `Ctrl+K` 全局命令面板跨写作、资料库与游戏快速搜索跳转并执行命令；复用叙事/图像风格与规则，通过 Skills 扩展 Agent 能力，支持资源导入导出、版本更新审阅与备份恢复。
+- **插件、图像创作、版本与自动化**：支持插件与自定义游戏扩展、多服务商图像生成、本地版本差异/安全回滚及定时自动化任务。
 
-## 镜像构建与发布说明
+## 镜像构建与上游同步
 
-关于多架构镜像构建、CI 校验及发布流程，请参阅 [容器发布说明](docs/container-publishing.md)。
+本仓库同步跟踪上游 [alfredxw/denova](https://github.com/alfredxw/denova) 的核心功能更新，但**仅保留多架构 Docker 镜像构建与 GHCR 发布链路**，所有非 Docker 平台工程与工作流均不合入。关于多架构镜像构建、CI 校验及发布流程请参阅 [容器发布说明](docs/container-publishing.md)；面向 AI 合并上游更新的平台边界规则见 [AGENTS.md](AGENTS.md)。
 
 ## License
 

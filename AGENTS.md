@@ -2,6 +2,21 @@
 
 面向创作者的 AI 创作工具，支持完整创作流程与游戏交互。
 
+# Fork 平台边界与上游合并规则（仅保留 Docker）
+
+本仓库（`brsbsc/denova`）是上游 `alfredxw/denova` 的 **纯 Docker 发行分支**：**只要多架构 Docker 镜像（`linux/amd64`、`linux/arm64` → `ghcr.io/brsbsc/denova`），不要任何其他平台发行产物**。当 AI 合并上游更新（`upstream/master`）或维护仓库时，必须严格遵守以下约束：
+
+- **核心源码保留，非 Docker 平台工程一律剔除**：
+  - **保留**：Go 核心源码（`cmd/`、`internal/`、`agent/`、`config/`）与 Web 前端（`web/`），以维持与上游的低冲突合并及本机开发调试能力。
+  - **严禁合入 / 合并冲突时一律删除（遇 `modify/delete` 冲突始终 `git rm` 保持删除）**：桌面端 `desktop/`、静态官网 `site/`、宿主机安装与桌面脚本（`scripts/install*.sh`、`scripts/restart-desktop.*`）、上游 Release 镜像同步脚本（`scripts/sync_upstream_release.py` 及其测试）、非 Docker 专属文档（`docs/desktop-distribution.md`、`docs/website.md` 等）。
+- **CI 与发布工作流仅限 Linux 与 GHCR Docker**：
+  - `.github/workflows/` 仅保留 Linux 测试（`ci.yml`）与自构建多架构 Docker 发布（`release.yml`、`docker-image.yml`，均运行在 `ubuntu-latest`）；合并上游时剔除任何 `macos-*` / `windows-*` 构建任务、Desktop 打包、GitHub Releases 上传、GitHub Pages 部署或上游同步工作流。
+  - `scripts/build-github-release.sh` 仅用于打包容器所需的 `linux-x64` 与 `linux-arm64` 产物（不编译 `denova-updater`）。
+- **保护容器专属适配不被上游覆盖**：
+  - **容器更新边界**：保持容器模式下禁用宿主机二进制自更新与 GitHub Releases 轮询（`internal/update`、`internal/app/update_restart.go`），并在前端 **设置 → 更新**（`web/src/features/settings/SettingsSections.tsx`）隐藏宿主机应用更新面板，仅保留容器内已安装外部 Agent CLI 的后台自动更新开关。
+  - **容器内外部 Agent 运行时**：保留非特权容器沙箱适配（`DENOVA_CONTAINER_SANDBOX=1`）、`/data/.local/bin` 按需安装与统一网页 OAuth 登录、以及 Antigravity CLI（`agy`）会话级隔离 `HOME` 默认代理（1× 计费）与持久化 MCP 桥接绑定。
+  - **README 保持纯 Docker 结构**：`README.md` 与 `README.en.md` 合并上游时只吸收新增产品核心能力描述，绝不合入桌面端、二进制安装包或一键安装脚本章节。
+
 # 设计与代码
 
 - 一步完成功能性需求与必要验证，选择最简单完整、长期可维护的方案；到位不要求消除所有无关瑕疵。鼓励在相关职责内扩大改动以降低总代码量或复杂度，明确收益和边界；收益不成立时保持局部，不无限扩大重构。避免投机抽象、配置和临时方案，不以未完成的复杂改造破坏现有流程。

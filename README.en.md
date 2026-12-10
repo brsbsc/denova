@@ -56,13 +56,14 @@ Supports LAN/remote access, responsive mobile layouts, and PWA home-screen insta
 
 ## Docker Edition Highlights
 
-- **Multi-arch GHCR images**: `ghcr.io/brsbsc/denova:latest` (and pinned version tags such as `v0.9.0`) built for `linux/amd64` and `linux/arm64`.
-- **Non-root runtime**: The entrypoint prepares ownership on managed data directories and drops privileges to `UID/GID 10001:10001`, with remote-access authentication enabled out of the box.
+- **Multi-arch GHCR images**: `ghcr.io/brsbsc/denova:latest` (and pinned version tags such as `v0.9.0`) built for `linux/amd64` and `linux/arm64`, with `tini` PID 1 init and a built-in HTTP `HEALTHCHECK` (`/api/auth/status`).
+- **Non-root runtime**: The entrypoint prepares ownership on managed data directories (rejecting symlinks) and drops privileges to `UID/GID 10001:10001`, with remote-access authentication enabled out of the box.
 - **Managed External Agent CLIs & Web OAuth in Containers**:
   - The base image stays lightweight (Bash, Git, curl, Python, ripgrep) without preinstalling heavy external Agent CLIs.
   - Enables container sandbox adaptation (`DENOVA_CONTAINER_SANDBOX=1`) by default so **Antigravity CLI (`agy`)**, **Claude Code (`claude`)**, and **Codex (`codex`)** run under standard unprivileged containers (no `--privileged`).
   - Install, verify, and update external CLIs on demand into the persistent `/data/.local/bin` volume directly from **Settings → Agents → Runtime**, and sign in/out via unified **Web OAuth** (credentials persist under `/data` across container recreations), or use built-in terminal presets (`agy`, `claude`, `codex`).
-  - Optional background auto-updates (every 24h) for already-installed CLIs can be toggled under **Settings → Updates**.
+  - **1× Antigravity CLI (`agy`) billing & persistent MCP bridge**: Runs `agy` as the default agent inside a session-isolated `HOME` (avoiding the 4× custom-agent quota multiplier on `agy 1.5.17+` for standard 1× billing) while rebinding the local MCP workspace bridge and file-based OAuth credentials across resumed turns.
+- **Container-native update experience**: Disables host binary self-updating and GitHub Releases polling inside containers (no `denova-updater` bundled) and hides the host app update panel; upgrade Denova by pulling a new image, while **Settings → Updates** focuses solely on optional 24-hour background auto-updates for installed managed CLIs (with the CLIs' own auto-updaters disabled via `AGY_CLI_DISABLE_AUTO_UPDATE=true` and `DISABLE_AUTOUPDATER=1` to avoid conflicts).
 - **Privacy-first defaults**: Usage statistics are off by default with no first-run prompt, and can be toggled anytime under **Settings → General** (see [analytics documentation](./docs/analytics.md)).
 
 ## Quick Start
@@ -126,7 +127,7 @@ All persistent state lives under `/data` (default named volume `denova-data`):
 - `/data/.denova`: application configuration (`config.toml`), projects, sessions, and version history
 - `/data/log`: application logs
 - `/data/.local/bin`: on-demand managed external Agent CLI binaries installed via web settings
-- `/data/.gemini`, `/data/.claude` (and `/data/.claude.json`), `/data/.codex`: persisted OAuth credentials and CLI settings
+- `/data/.gemini`, `/data/.claude` (and `/data/.claude.json`), `/data/.codex` (plus `/data/.local/share/keyrings` when present): persisted OAuth credentials and CLI settings
 
 Permission & mount notes:
 
@@ -176,16 +177,16 @@ docker rm -f denova
 
 ## Core Denova Capabilities
 
-- **Novel writing**: Markdown & source editing, multi-tab workspace, find/replace, outlines and chapter plans, progress tracking, inline comments, change review, and novel import.
-- **Creative Agents**: Native, Codex, Claude Code, Grok Build, and Antigravity CLI runtimes with multi-session pause/resume and project/lore context. See [CLI runtimes](docs/cli-runtimes.md).
-- **Interactive games**: Branching storylines, action suggestions, character/world state, rule checks, story planning, read-aloud, and lore-backed stage presentation.
-- **Lore library**: Custom categories, document-style indexes, `@` references and backlinks, mention search, and multi-image/audio/cover management.
-- **Creative Setups, Skills & Resource Center**: Reusable styles and rules, Skill-extensible workflows, selective import/export, update review, and backups.
-- **Plugins, Image Creation, Versions & Automation**: Plugin & custom game extensions, multi-provider image generation, local version diffs/recovery, and scheduled automation.
+- **Novel writing**: Markdown & source editing, multi-tab workspace, side-by-side Reference Pane (chapters, outlines, and Lore), streaming inline AI prose edit popover, find/replace, outlines and chapter plans, chapter insertion with automatic/manual renumbering (continuous or per-volume with backups), scoped TXT export by volume/chapter/outline range, progress tracking, review comments, and novel import.
+- **Creative Agents**: Native, Codex, Claude Code, Grok Build, and Antigravity CLI runtimes with multi-session pause/resume, per-turn file checkpoints with per-turn/per-file undo, prompt cache-write token metrics, and project/lore context. See [CLI runtimes](docs/cli-runtimes.md).
+- **Interactive games**: Branching storylines, action suggestions, character/world state, rule checks, story planning, inline AI prose editing, read-aloud, and lore-backed stage presentation.
+- **Lore Library & Entity Lens**: Custom categories, document-style indexes, `@` references and backlinks, non-destructive Lore Entity Lens highlights across Writing and Game prose (hover/click preview cards, keyword-alias matching, quick-create from selection), and multi-image/audio/cover management.
+- **Command Palette, Creative Setups, Skills & Resource Center**: Unified `⌘K` / `Ctrl+K` Command Palette across Writing, Lore, Game, and workbench actions; reusable narrative/image styles and rules, Skill-extensible workflows, selective import/export, update review, and backups.
+- **Plugins, Image Creation, Versions & Automation**: Plugin & custom game extensions, multi-provider image generation, local version diffs/safe workspace restore, and scheduled automation.
 
-## Container Build & Publishing
+## Container Publishing & Upstream Sync
 
-For multi-arch image publishing, CI verification, and release workflow details, see [Container publishing](docs/container-publishing.en.md).
+This repository tracks core application updates from upstream [alfredxw/denova](https://github.com/alfredxw/denova) while strictly retaining **only** the multi-arch Docker build and GHCR publishing pipeline—non-Docker platform targets and workflows are intentionally excluded. For multi-arch image publishing, CI verification, and release workflow details, see [Container publishing](docs/container-publishing.en.md); AI upstream-merge constraints are defined in [AGENTS.md](AGENTS.md).
 
 ## License
 
