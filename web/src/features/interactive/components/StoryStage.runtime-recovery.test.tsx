@@ -815,7 +815,7 @@ describe('StoryStage runtime recovery', () => {
     }
   })
 
-  it('keeps the composer and opening summary visible when cancelling a reloaded suspended opening that settles immediately', async () => {
+  it('settles back into the saved setup form when cancelling a reloaded suspended zero-turn opening', async () => {
     const user = userEvent.setup()
     const abortAction = {
       kind: 'abort',
@@ -890,6 +890,7 @@ describe('StoryStage runtime recovery', () => {
       expect(await screen.findByRole('region', { name: '故事开局' })).toHaveTextContent('雨夜车站广播响起。')
 
       await user.click(screen.getByRole('button', { name: '取消任务' }))
+      expect(screen.queryByRole('button', { name: '开始故事' })).not.toBeInTheDocument()
       abortStream.enqueue({
         id: '1',
         event: 'aborted',
@@ -898,8 +899,9 @@ describe('StoryStage runtime recovery', () => {
       abortStream.close()
 
       await waitFor(() => expect(screen.queryByRole('button', { name: '继续任务' })).not.toBeInTheDocument())
-      expect(getStageInput()).toBeVisible()
-      expect(screen.getByRole('region', { name: '故事开局' })).toHaveTextContent('旅行者林川')
+      expect(await screen.findByRole('button', { name: '开始故事' })).toBeVisible()
+      expect(screen.getByRole('textbox', { name: '角色名称' })).toHaveValue('旅行者林川')
+      expect(screen.getByPlaceholderText('可选。写下必须保留的场景、人物处境或第一事件；留空则自动生成。')).toHaveValue('雨夜车站广播响起。')
     } finally {
       abortStream.close()
       unmount()

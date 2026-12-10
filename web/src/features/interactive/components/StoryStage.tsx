@@ -707,7 +707,6 @@ export function StoryStage({ active = true, projectId, workspace, styleSceneSugg
   const openingRuntimeActive = streaming
     || Boolean(stageRun.runtime.operationId)
     || Boolean(stageRun.runtime.pendingInterruptionId)
-    || Boolean(stageRun.runtime.lastOperationStatus)
     || stageRun.runtime.abortPending
     || stageRun.runtime.recoveryPaused
     || stageRun.runtime.queue.length > 0
